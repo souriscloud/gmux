@@ -1061,6 +1061,8 @@ impl Session {
     /// The screen as it is, for the case that this service crashes.
     fn snap(&self) {
         if !self.flags.still.load(Relaxed) {
+            // Or it could take the place of the whole history just handed over.
+            let _gate = gate();
             let p = self.screen.guard().vt.picture();
             keep::note(self.id, String::new(), p);
         }

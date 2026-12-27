@@ -79,17 +79,23 @@ def again_and_again():
 
 def update():
     n = 400000
-    new("many", "-c", f"sleep 0.6; seq -f 'tick %.0f' 1 {n}; read x; echo said $x; sleep 99"); new("asks", "-c", ASKS); new("sh", "-i")
+    new("many", "-c", f"read go; seq -f 'tick %.0f' 1 {n}; read x; echo said $x; sleep 99"); new("asks", "-c", ASKS); new("sh", "-i")
     new("full", "-c", r"seq 1 3000; printf '\033[?1049h\033[5;5Hfull \033[31mscreen'; read x; printf '\033[?1049l'; echo below; sleep 99")
     gmux("send", "sh", "seq 1 9000; A=kept")
     wait(lambda: "9000" in gmux("text", "sh") and "screen" in gmux("text", "full") and ls()["asks"]["state"] == "approval", ls)
     w = Window([BIN, "attach", "many"])
+    gmux("send", "many", "go")
     w.until(b"tick 100\r\n")
     texts = {k: gmux("text", k) for k in ("sh", "asks", "full")}
     before, times = ls(), []
     # As quick as a real window; the last piece is enough.
     def read():
-        while b"said typed" not in w.seen: w.seen = w.seen[-200:] + os.read(w.fd, 65536)
+        try:
+            while True:
+                w.seen = w.seen[-200:] + os.read(w.fd, 65536)
+                if b"said typed" in w.seen: said.set()
+        except OSError: pass
+    said = threading.Event()
     reads = threading.Thread(target=read, daemon=True)
     reads.start()
     for i in range(3):
@@ -103,14 +109,28 @@ def update():
     assert after["asks"]["state"] == "approval" and after["asks"]["since"] == before["asks"]["since"]
     for k, t in texts.items(): assert gmux("text", k) == t, k
     wait(lambda: "said typed" in gmux("text", "many"), lambda: "typed text lost: " + gmux("text", "many")[-200:])
-    reads.join(20)
-    assert b"said typed" in w.seen
+    assert said.wait(20)
     t = ticks(gmux("text", "many").encode() + b"\n")
     assert t[-1] == n and in_a_row(t) and len(t) >= 40000, (len(t), t[:3], t[-3:])
     gmux("send", "full", "x")
     wait(lambda: "below" in gmux("text", "full") and "2999\n3000" in gmux("text", "full"), "what was under the full screen is gone")
     w.close()
     print(f"ok  another service takes over in {max(times):.2f} s, not a line lost of {n}, nor what was typed")
+
+
+def just_quiet():
+    """The small copy of the screen, made when output pauses, never replaces the whole history."""
+    for i in range(12): new(f"q{i}", "-c", "while read x; do seq 1 3000; echo end $x; done")
+    for n in range(12):
+        for i in range(12): gmux("send", f"q{i}", f"round{n}")
+        # A quarter of a second after the last output, more or less.
+        time.sleep(0.02 * n)
+        gmux("restart")
+        time.sleep(0.4)
+        for i in range(12):
+            t = gmux("text", f"q{i}")
+            assert t.count("\n3000\n") == n + 1 and f"end round{n}" in t, (n, i, len(t.splitlines()))
+    print("ok  whatever the moment, the history is handed over")
 
 
 def without_keeper():
@@ -243,7 +263,7 @@ def history():
     print(f"ok  keeps as many lines as set; {b / 1e6:.0f} MB with {n} of them, packed")
 
 
-ALL = [crash, again_and_again, update, without_keeper, hangs, both, stop, shutdown, deaf, folder, empty, history]
+ALL = [crash, again_and_again, update, just_quiet, without_keeper, hangs, both, stop, shutdown, deaf, folder, empty, history]
 
 if __name__ == "__main__":
     names = sys.argv[1:]
