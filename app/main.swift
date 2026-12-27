@@ -29,6 +29,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) lazy var peek = Peek()
     let notifier = Notifier()
     let updater = Updater()
+    private(set) lazy var info = About(self)
     private(set) lazy var style = Style(self)
     private let empty = NSTextField(labelWithString: "")
 
@@ -220,24 +221,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if on { EnableSecureEventInput() } else { DisableSecureEventInput() }
     }
 
-    @objc func about() {
-        let c = NSMutableAttributedString(), p = NSMutableParagraphStyle()
-        p.alignment = .center
-        p.paragraphSpacing = 6
-        func add(_ t: String, _ link: String? = nil) {
-            var a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p]
-            if let link { a[.link] = URL(string: link) }
-            c.append(NSAttributedString(string: t, attributes: a))
-        }
-        add("A home for long-running coding agents.\n")
-        let s = Service.status()
-        add(s.map { $0.hung ?? false ? "The service is not answering\n" : "Service \($0.version)" + ($0.current ? "" : ", new at its next start") + " · \($0.sessions) session\($0.sessions == 1 ? "" : "s")\n" } ?? "Service stopped\n")
-        add("Terminal by ")
-        add("Ghostty", "https://ghostty.org")
-        add(" (MIT)")
-        NSApp.activate()
-        NSApp.orderFrontStandardAboutPanel(options: [.credits: c, .version: ""])
-    }
+    @objc func about() { info.open() }
 
     @objc func shortcuts() { palette.open(Page("Commands") { self.help($0) }, over: window) }
     @objc func openHome() { NSWorkspace.shared.open(URL(string: "https://github.com/souriscloud/gmux")!) }

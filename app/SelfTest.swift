@@ -341,6 +341,9 @@ extension Controller {
         check("folder deleted", "true", { try? FileManager.default.removeItem(atPath: (Service.socketPath as NSString).deletingLastPathComponent) }, { [self] in String((world.problems ?? []).contains { $0.contains("deleted or moved") } && world.sessions.count > 5) })
         check("and it still works", "Again", { Service.change(["rename", String(n("notes")), "Again"]) }, { [self] in session(n("notes"))?.name ?? "-" })
         check("dismissed", "0", { self.shotNotice(); Service.change(["dismiss"]) }, { [self] in String(world.problems?.count ?? 0) })
+        check("about, looking for updates", "Looking for a newer gmux…", { self.about(); self.updater.phase = .checking }, { self.info.words })
+        check("up to date", "gmux is up to date", { self.updater.phase = .current }, { self.info.words })
+        check("about closed", "false", { self.info.close() }, { String(self.info.isVisible) })
         check("feature off", "false", { Service.edit("option", ["key": "context", "on": false]) }, { String(self.world.layout.on("context")) })
         check("and on", "true", { Service.edit("option", ["key": "context", "on": true]) }, { String(self.world.layout.on("context")) })
 check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self.window); self.palette.type("scrollback"); self.palette.press(); self.palette.type("10 000"); self.palette.press() }, { String(self.world.layout.lines) })
@@ -439,10 +442,14 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         }
     }
 
+    /// Every state of an update, one after the other, for screenshots.
     func tryAbout() {
         about()
-        print("window", NSApp.windows.first { $0 !== window && $0.isVisible && $0.styleMask.contains(.titled) }?.windowNumber ?? 0, NSApp.mainMenu!.items.map { $0.submenu!.title })
-        fflush(stdout)
+        let all: [Updater.Phase] = [.checking, .loading("9.9.9", 4_300_000, 11_800_000), .verifying("9.9.9"), .ready("9.9.9"), .current, .failed("The Internet connection appears to be offline.")]
+        for (i, p) in all.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.8) { self.updater.phase = p }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.8 + 1.1) { print("shot", i, self.info.number); fflush(stdout) }
+        }
     }
 
     /// One kind of use, over and over, for tests/soak-app.py: after each round

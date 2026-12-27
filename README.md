@@ -66,8 +66,8 @@ as `*.damaged-*` and the last good one is used.
 
 The app looks for a newer release every six hours, takes only one signed by the
 same developer, and swaps itself for it: at once while its window is closed,
-otherwise when you click. Sessions run on, and the new version's
-service takes them over.
+otherwise when you say so. *About gmux* shows each step and what is new. Sessions
+run on, and the new version's service takes them over.
 While the repository is private it asks `gh` for access.
 
 When Claude has installed a new version, sessions that wait get it by themselves:

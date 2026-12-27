@@ -6,8 +6,9 @@ import Security
 final class Updater {
     struct Problem: LocalizedError { let errorDescription: String? }
     private struct Release: Decodable {
-        struct Asset: Decodable { let name: String, url: URL }
+        struct Asset: Decodable { let name: String, url: URL, size: Int64? }
         let tag_name: String
+        let body: String?
         let assets: [Asset]
     }
 
@@ -26,9 +27,31 @@ final class Updater {
     /// stays for as long as a service from it runs.
     static let kept = URL(fileURLWithPath: (Service.socketPath as NSString).deletingLastPathComponent + "/replaced")
 
+    enum Phase: Equatable {
+        case idle, checking, loading(String, Int64, Int64), verifying(String), ready(String), current, failed(String)
+        var busy: Bool {
+            switch self {
+            case .checking, .loading, .verifying: true
+            default: false
+            }
+        }
+    }
+
+    /// What it does right now. Only on the main thread.
+    var phase = Phase.idle { didSet { if phase != oldValue { onPhase() } } }
+    var onPhase: () -> Void = {}
+    private(set) var checked = Controller.defaults.object(forKey: "checked") as? Date
+
     /// A checked copy, waiting to take the place of this one.
-    private(set) var ready: (version: String, app: URL)?
+    private(set) var ready: (version: String, app: URL, notes: String)?
     var onReady: () -> Void = {}
+
+    /// What the version brings that waits, or else this one.
+    var news: (version: String, text: String) { ready.map { ($0.version, $0.notes) } ?? (Updater.version, Updater.own) }
+    private static let own: String = {
+        let all = Bundle.main.url(forResource: "CHANGELOG", withExtension: "md").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        return all.components(separatedBy: "\n## ").first { $0.split(separator: "\n").first.map(String.init) == version } ?? ""
+    }()
     var wanted: () -> Bool = { true }
     private let work = DispatchQueue(label: "gmux.update", qos: .utility)
     private var timer: Timer?
@@ -43,24 +66,37 @@ final class Updater {
         timer?.tolerance = 1800
     }
 
-    private func quietly() { if wanted() { look { r in if case .failure(let e) = r { NSLog("gmux update: %@", e.localizedDescription) } } } }
+    private func quietly() { if wanted() { look() } }
 
-    /// Answers with the version that is ready, or nil if this one is the newest.
-    func look(_ done: @escaping (Result<String?, Error>) -> Void) {
+    /// Looks once, and fetches what is newer; `phase` tells the rest.
+    func look() {
+        guard !phase.busy else { return }
+        phase = .checking
+        let began = Date()
         work.async { [self] in
             let r = Result { try fetch() }
-            DispatchQueue.main.async {
-                if case .success(let new?) = r {
-                    self.ready = new
+            // Over in no time it would only flicker.
+            Thread.sleep(forTimeInterval: max(0, 0.7 + began.timeIntervalSinceNow))
+            DispatchQueue.main.async { [self] in
+                switch r {
+                case .success(let new):
+                    if let new { ready = new }
+                    checked = Date()
+                    Controller.defaults.set(checked, forKey: "checked")
+                    phase = ready.map { .ready($0.version) } ?? .current
+                case .failure(let e):
+                    NSLog("gmux update: %@", e.localizedDescription)
+                    // One that waits from an earlier time is still good.
+                    phase = ready.map { .ready($0.version) } ?? .failed(e.localizedDescription)
                 }
-                // Also one that still waits from an earlier time.
-                if self.ready != nil { self.onReady() }
-                done(r.map { _ in self.ready?.version })
+                if ready != nil { onReady() }
             }
         }
     }
 
-    private func fetch() throws -> (version: String, app: URL)? {
+    private func say(_ p: Phase) { DispatchQueue.main.async { [self] in phase = p } }
+
+    private func fetch() throws -> (version: String, app: URL, notes: String)? {
         guard Updater.released else { throw Problem(errorDescription: "This copy was built here and does not update itself.") }
         let token = Updater.token()
         let r: Release
@@ -76,7 +112,9 @@ final class Updater {
         let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: me, create: true)
         do {
             let zip = dir.appendingPathComponent("gmux.zip"), app = dir.appendingPathComponent("gmux.app")
-            try Updater.get(a.url, token, "application/octet-stream").write(to: zip)
+            say(.loading(new, 0, a.size ?? 0))
+            try Updater.get(a.url, token, "application/octet-stream") { [self] in say(.loading(new, min($0, a.size ?? $0), a.size ?? 0)) }.write(to: zip)
+            say(.verifying(new))
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
             p.arguments = ["-x", "-k", zip.path, dir.path]
@@ -89,7 +127,7 @@ final class Updater {
             // What it says itself counts, not what the release is called.
             let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")), format: nil) as? [String: Any]
             guard let v = plist?["CFBundleShortVersionString"] as? String, v == new else { throw Problem(errorDescription: "The download is not version \(new).") }
-            return (v, app)
+            return (v, app, r.body ?? "")
         } catch {
             try? FileManager.default.removeItem(at: dir)
             throw error
@@ -132,7 +170,7 @@ final class Updater {
         }
     }
 
-    private static func get(_ url: URL, _ token: String?, _ accept: String) throws -> Data {
+    private static func get(_ url: URL, _ token: String?, _ accept: String, _ progress: ((Int64) -> Void)? = nil) throws -> Data {
         if url.isFileURL, Controller.test != nil { return try Data(contentsOf: url) }
         var q = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         q.setValue(accept, forHTTPHeaderField: "Accept")
@@ -142,14 +180,15 @@ final class Updater {
         defer { session.finishTasksAndInvalidate() }
         let wait = DispatchSemaphore(value: 0)
         var result: Result<Data, Error> = .failure(Problem(errorDescription: "No answer from GitHub."))
-        session.dataTask(with: q) { d, r, e in
+        let task = session.dataTask(with: q) { d, r, e in
             let code = (r as? HTTPURLResponse)?.statusCode ?? 0
             if let e { result = .failure(e) } else if code == 200, let d { result = .success(d) } else if code == 404 || code == 401 {
                 result = .failure(Problem(errorDescription: "The releases cannot be seen from here. They are private: sign in with “gh auth login”."))
             } else { result = .failure(Problem(errorDescription: "GitHub answered with error \(code).")) }
             wait.signal()
-        }.resume()
-        wait.wait()
+        }
+        task.resume()
+        while wait.wait(timeout: .now() + (progress == nil ? 60 : 0.1)) == .timedOut { progress?(task.countOfBytesReceived) }
         return try result.get()
     }
 
@@ -196,24 +235,29 @@ extension Controller {
     func startUpdates() {
         updater.wanted = { [weak self] in self?.world.layout.on("update") ?? false }
         updater.onReady = { [weak self] in self?.updateReady() }
+        updater.onPhase = { [weak self] in
+            guard let self else { return }
+            if Controller.test == "update" { NSLog("gmux-test %@", String(describing: updater.phase)) }
+            info.renew()
+        }
         updater.start()
+        // The first time after an update it says so, once.
+        let was = Controller.defaults.string(forKey: "version"), before = was ?? ((try? FileManager.default.contentsOfDirectory(atPath: Updater.kept.path))?.isEmpty ?? true ? nil : "0")
+        if was != Updater.version { Controller.defaults.set(Updater.version, forKey: "version") }
+        if let before, Updater.newer(Updater.version, than: before), Controller.test == nil { sidebar.offer("gmux is now \(Updater.version). Click to see what's new.") }
     }
 
     /// With no window open nobody notices; otherwise the person says when.
     func updateReady() {
-        sidebar.offer(updater.ready.map { "gmux \($0.version) is ready. Click to restart the app; sessions keep running." })
-        if updater.ready != nil, !window.isVisible, !window.isMiniaturized, !peek.isVisible, NSApp.modalWindow == nil { updater.restart(background: true) }
+        guard let new = updater.ready?.version else { return }
+        sidebar.offer("gmux \(new) is ready. Click to see what's new and to restart; sessions keep running.")
+        if !info.isVisible, !window.isVisible, !window.isMiniaturized, !peek.isVisible, NSApp.modalWindow == nil { updater.restart(background: true) }
     }
 
     @objc func updateNow() { updater.restart(background: !window.isVisible) }
 
     @objc func checkForUpdates() {
-        updater.look { [self] r in
-            switch r {
-            case .success(let v?): tell("gmux \(v) is ready", "The app restarts in a moment. Your sessions keep running.", "Restart gmux") { [self] in updateNow() }
-            case .success(nil): tell("gmux is up to date", "Version \(Updater.version)")
-            case .failure(let e): tell("Could not check for updates", e.localizedDescription)
-            }
-        }
+        info.open()
+        updater.look()
     }
 }

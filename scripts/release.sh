@@ -8,6 +8,8 @@ cd "$(dirname "$0")/.."
 : "${NOTARYTOOL_PROFILE:?name of the notarytool keychain profile}"
 REPO=souriscloud/gmux
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/gmux/Cargo.toml | head -1)
+NOTES=$(awk -v v="## $V" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md)
+[ -n "$NOTES" ] || { echo "CHANGELOG.md says nothing about $V"; exit 1; }
 GH_TOKEN=$(gh auth token --hostname github.com --user souriscloud); export GH_TOKEN
 if [ "$1" != --dry ]; then
   [ -z "$(git status --porcelain)" ] || { echo "commit first"; exit 1; }
@@ -38,4 +40,4 @@ spctl --assess --type open --context context:primary-signature "$OUT/gmux.dmg"
 rm -r "$OUT/gmux.app"        # or Spotlight finds two
 [ "$1" = --dry ] && { echo "ready: $OUT"; exit; }
 # People take the disk image; installed copies update from the zip.
-gh release create "v$V" "$OUT/gmux.dmg" "$OUT/gmux.zip" -R $REPO --target "$(git rev-parse HEAD)" --title "gmux $V" --generate-notes
+gh release create "v$V" "$OUT/gmux.dmg" "$OUT/gmux.zip" -R $REPO --target "$(git rev-parse HEAD)" --title "gmux $V" --notes "$NOTES"

@@ -47,7 +47,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
     private let icon = NSButton(), name = NSTextField(labelWithString: ""), plus = NSButton()
     let spaces: SpaceBar
     private let elsewhere = Elsewhere(), notice = Notice()
-    private lazy var fresh = Notice(.systemGreen, onClick: { [weak self] in self?.c.updateNow() }, onClose: { [weak self] in self?.offer(nil) })
+    private lazy var fresh = Notice(.systemGreen, onClick: { [weak self] in self?.c.about(); self?.offer(nil) }, onClose: { [weak self] in self?.offer(nil) })
     func offer(_ text: String?) { fresh.set(text.map { [$0] } ?? []) }
 
     init(_ c: Controller) {

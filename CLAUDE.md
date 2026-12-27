@@ -79,6 +79,7 @@ another service to take over.
 | `app/Peek.swift`, `Style.swift`, `MenuBar.swift` | small window and notifications, name and colour, menu bar |
 | `app/Service.swift`, `Model.swift` | the app's side of the service |
 | `app/Update.swift`, `Install.swift` | the app replaces itself; installs itself from the disk image |
+| `app/About.swift` | version, updates as they happen, what is new (`CHANGELOG.md`) |
 | `scripts/dmg.sh`, `dmg-art.swift` | the disk image and its picture |
 | `app/SelfTest.swift` | `GMUX_TEST` modes |
 
@@ -94,7 +95,8 @@ it looks.
 ## Release
 
 1. Version in `crates/gmux/Cargo.toml` (one step per batch of changes), then
-   `cargo build`, so that `Cargo.lock` follows.
+   `cargo build`, so that `Cargo.lock` follows. What it brings goes into
+   `CHANGELOG.md`, for the person who uses it: the app and the release show it.
 2. `tests/all.sh`, commit, push `main`.
 3. `scripts/release.sh` (`--dry` stops before publishing). It needs the Developer
    ID in the keychain, `gh` signed in as `souriscloud`, and `NOTARYTOOL_PROFILE`

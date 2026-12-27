@@ -118,6 +118,7 @@ extension Controller {
             Command("arrow.triangle.2.circlepath", "Update Claude in Sessions That Wait", also: "restart version upgrade refresh") { self.freshen() },
             Command("gearshape", "Settings…", "⌘,", also: "options features preferences on off", page: settingsPage()),
             updater.ready.map { Command("arrow.down.circle.fill", "Restart gmux to Update to \($0.version)", also: "upgrade install") { self.updateNow() } } ?? Command("arrow.down.circle", "Check for Updates…", also: "version upgrade") { self.checkForUpdates() },
+            Command("sparkles", "About gmux and What's New", also: "version changelog notes release") { self.about() },
             Command("questionmark.circle", "Commands You Can Write", also: "help verbs", page: Page("Commands") { self.help($0) }),
             Command("xmark.circle.fill", "End All Sessions…", "⌥⌘W", also: "quit kill stop close everything") { self.end(self.world.sessions.map(\.id)) },
             Command("power", "Quit gmux Completely…", "⌥⌘Q", also: "exit stop service everything full") { self.quitCompletely() },

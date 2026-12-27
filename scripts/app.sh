@@ -23,6 +23,7 @@ plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
 xcrun actool app/gmux.icon --compile "$APP/Contents/Resources" --app-icon gmux --platform macosx --target-device mac \
   --minimum-deployment-target 26.0 --output-partial-info-plist /dev/null --errors --warnings >/dev/null
 rsync -a --delete .deps/kit/share/ghostty .deps/kit/share/terminfo "$APP/Contents/Resources/"
+cp CHANGELOG.md "$APP/Contents/Resources/"
 cp .deps/ghostty/LICENSE "$APP/Contents/Resources/ghostty-LICENSE.txt"
 # SIGN: a Developer ID for a release, nobody for a build to try.
 if [ -n "$SIGN" ]; then set -- --timestamp --options runtime --entitlements app/gmux.entitlements; else set --; fi
