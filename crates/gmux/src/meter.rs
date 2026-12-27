@@ -74,31 +74,57 @@ fn part(path: &Path, from: SeekFrom, len: u64) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&b).into_owned())
 }
 
-/// The session file Codex wrote last for this folder since `started`.
-pub fn codex(home: &Path, cwd: &str, started: SystemTime) -> Option<Meter> {
+/// Every session file of Codex, the newest days first.
+fn codex_files(home: &Path) -> impl Iterator<Item = PathBuf> {
     fn newest(dir: &Path) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
         v.sort();
         v.reverse();
         v
     }
-    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
-    let days = newest(&home.join("sessions")).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m)).take(7);
-    for f in days.flat_map(|d| newest(&d)) {
-        if let Ok(t) = f.metadata().and_then(|m| m.modified()) {
-            if t >= started {
-                files.push((t, f));
-            }
-        }
-    }
-    files.sort();
-    let here = format!("\"cwd\":{}", serde_json::to_string(cwd).ok()?);
-    let file = files.into_iter().rev().map(|f| f.1).find(|f| part(f, SeekFrom::Start(0), 256 << 10).is_ok_and(|s| s.lines().next().is_some_and(|l| l.contains(&here))))?;
-    let len = file.metadata().ok()?.len();
-    codex_tail(&part(&file, SeekFrom::Start(len.saturating_sub(256 << 10)), 256 << 10).ok()?)
+    newest(&home.join("sessions")).into_iter().flat_map(|y| newest(&y)).flat_map(|m| newest(&m)).flat_map(|d| newest(&d))
 }
 
-fn read_json(p: PathBuf) -> Value {
+fn codex_id(file: &Path) -> Option<String> {
+    let n = file.file_name()?.to_str()?.split('.').next()?;
+    n.get(n.len().checked_sub(36)?..).map(str::to_string)
+}
+
+pub fn codex_by_id(home: &Path, id: &str) -> Option<PathBuf> {
+    codex_files(home).find(|f| codex_id(f).as_deref() == Some(id))
+}
+
+/// The conversation a Codex started in this folder is in, if there is only
+/// one it can be. `others` are those of other sessions.
+pub fn codex_file(home: &Path, cwd: &str, started: SystemTime, others: &[String]) -> Option<(String, PathBuf)> {
+    let here = format!("\"cwd\":{}", serde_json::to_string(cwd).ok()?);
+    let mut found = None;
+    // Sorted by the time they were made, which is part of the name.
+    for f in codex_files(home).take(200) {
+        let Ok(made) = f.metadata().and_then(|m| m.created()) else { continue };
+        if made < started {
+            break;
+        }
+        let head = part(&f, SeekFrom::Start(0), 256 << 10).unwrap_or_default();
+        let head = head.lines().next().unwrap_or("");
+        // Helpers it starts itself have files too.
+        if !head.contains(&here) || head.contains("\"subagent\"") {
+            continue;
+        }
+        let Some(id) = codex_id(&f).filter(|i| !others.contains(i)) else { continue };
+        if found.replace((id, f)).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
+pub fn codex(file: &Path) -> Option<Meter> {
+    let len = file.metadata().ok()?.len();
+    codex_tail(&part(file, SeekFrom::Start(len.saturating_sub(256 << 10)), 256 << 10).ok()?)
+}
+
+pub fn read_json(p: PathBuf) -> Value {
     fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
@@ -106,14 +132,14 @@ fn claude_home() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"))
 }
 
-fn quoted(p: &Path) -> String {
+pub fn quoted(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
 }
 
 /// Settings for one start of Claude: its status line goes through `gmux
 /// meter`, which shows the person's own. Their settings are not touched.
-pub fn claude_settings(home: Option<&str>, dir: &Path) -> io::Result<PathBuf> {
-    let theirs = read_json(home.map(PathBuf::from).unwrap_or_else(claude_home).join("settings.json"));
+pub fn claude_settings(home: &Path, dir: &Path) -> io::Result<PathBuf> {
+    let theirs = read_json(home.join("settings.json"));
     let mut line = theirs["statusLine"].as_object().cloned().unwrap_or_default();
     line.insert("type".into(), "command".into());
     line.insert("command".into(), format!("{} meter", quoted(&std::env::current_exe()?)).into());

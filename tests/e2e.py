@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs the real service on a private socket: persistence, then measurements.
-usage: tests/e2e.py [check|measure]   (both by default)"""
+usage: tests/e2e.py [check|restart|measure]   (all by default)"""
 import fcntl, json, os, pty, select, signal, statistics, struct, subprocess, sys, tempfile, termios, time, tty
 
 BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../target/release/gmux")
@@ -165,6 +165,135 @@ def check():
 ECHO = [sys.executable, "-c", "import os,tty; tty.setraw(0); os.write(1,b'ready')\nwhile True: os.write(1, os.read(0, 4096))"]
 
 
+def restart():
+    """Sessions come back, and what was deleted meanwhile does no harm."""
+    import glob, shutil
+    home, cid = DIR + "/home", "3dc2498f-64f6-40b3-8aad-5d1da531b67c"
+    os.makedirs(home + "/bin")
+    for d in "abc": os.makedirs(f"{DIR}/{d}")
+    # Stands in for Claude: a conversation on disk, then it waits.
+    open(home + "/bin/claude", "w").write(f"""#!/bin/bash
+[ -n "$GMUX_FAKE" ] || GMUX_FAKE=1 exec -a claude /bin/bash "$0" "$@"
+echo "args: $*"; while [ $# -gt 0 ]; do [ "$1" = --resume ] && id=$2; shift; done; id=${{id:-{cid[:-2]}$((RANDOM % 90 + 10))}}
+mkdir -p ~/.claude/sessions ~/.claude/projects/p; echo "{{\\"sessionId\\":\\"$id\\"}}" > ~/.claude/sessions/$$.json; echo x > ~/.claude/projects/p/$id.jsonl
+trap 'exit 143' TERM; while IFS= read -r l; do printf "$l"; done
+""")
+    os.chmod(home + "/bin/claude", 0o755)
+    ENV.update(HOME=home, PATH=home + "/bin:/usr/bin:/bin:/usr/sbin", TERM="xterm-256color")
+    ENV.pop("CLAUDE_CONFIG_DIR", None)
+
+    def ls(): return {i["name"]: i for i in json.loads(gmux("ls", "--json"))}
+    def watch():
+        p = subprocess.Popen([BIN, "watch"], env=ENV, stdout=subprocess.PIPE)
+        try: return json.loads(p.stdout.readline())
+        finally:
+            p.kill()
+            p.wait()
+    def gone(pid):
+        try: os.kill(pid, 0)
+        except ProcessLookupError: return True
+    def stop(sig=signal.SIGTERM):
+        pid = service_pid()
+        os.kill(pid, sig)
+        wait(lambda: gone(pid), "service does not end")
+    def saved(): return {x["name"] or os.path.basename(x["cwd"]): x for x in json.load(open(DIR + "/s.sessions.json"))}
+
+    stop()
+    gmux("new", "-n", "one", "-C", DIR + "/a", "--agent", "claude")
+    gmux("new", "-n", "two", "-C", DIR + "/b", "--agent", "claude")
+    gmux("new", "-n", "sh", "-C", DIR + "/c", "--agent", "shell")
+    gmux("new", "-n", "deploy", "-C", DIR + "/c", "--", "/bin/sh", "-c", f"echo x >> {DIR}/deployed; sleep 99")
+    gmux("edit", json.dumps({"op": "join", "session": ls()["two"]["id"], "with": ls()["one"]["id"], "down": True}))
+    wait(lambda: ls()["one"]["resumes"] and ls()["two"]["resumes"], gmux("text", "one") + str(glob.glob(home + "/.claude/*/*")) + subprocess.run("ps -axo pid,ppid,pgid,args | grep " + DIR, shell=True, capture_output=True, text=True).stdout)
+    gmux("send", "sh", f"cd {DIR}/b; claude")
+    wait(lambda: ls()["sh"]["agent"] == "claude" and ls()["sh"]["resumes"], ls())
+    gmux("send", "one", "\\033]7501;state=working\\007")
+    wait(lambda: ls()["one"]["state"] == "working" and saved()["one"]["working"], ls())
+    before, spaces = saved(), gmux("spaces")
+    assert not any("SECRET" in json.dumps(x) or set(x["env"]) - {"TERM", "TERMINFO", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "GHOSTTY_RESOURCES_DIR", "LANG", "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR"} for x in before.values()), before
+
+    def same(what):
+        wait(lambda: all(f"--resume {before[n]['conversation']}" in gmux("text", n) for n in ("one", "two", "sh")), (what, gmux("text", "one"), gmux("text", "sh")))
+        assert gmux("spaces") == spaces, (what, gmux("spaces"), spaces)
+    stop()
+    same("after stop")
+    assert ls()["one"]["message"] == "Interrupted by a restart" and ls()["one"]["state"] == "error", ls()["one"]
+    assert ls()["two"]["state"] == "idle" and ls()["sh"]["cwd"].endswith("/b"), ls()
+    assert open(DIR + "/deployed").read() == "x\n", "ran a command again by itself"
+    print("ok  conversations, shells and splits come back; other commands are not run again")
+    wait(lambda: saved()["sh"]["agent"] == "claude" and all(i["resumes"] for n, i in ls().items() if n != "deploy"), saved())
+    stop(signal.SIGKILL)
+    same("after kill -9")
+    print("ok  also after the service was killed")
+
+    # A shutdown stops the programs first, and us a moment later.
+    wait(lambda: all(i["resumes"] and i["agent"] for n, i in ls().items() if n != "deploy"), ls())
+    time.sleep(.5)
+    for i in ls().values():
+        for p in [i["pid"], *map(int, subprocess.run(["pgrep", "-P", str(i["pid"])], capture_output=True, text=True).stdout.split())]:
+            try: os.kill(p, signal.SIGKILL)
+            except ProcessLookupError: pass
+    time.sleep(1)
+    stop()
+    same("after a shutdown")
+    print("ok  also after a shutdown that stops the programs first")
+
+    gmux("edit", json.dumps({"op": "option", "key": "carry_on", "on": True}))
+    gmux("send", "one", "--force", "\\033]7501;state=working\\007")
+    wait(lambda: saved()["one"]["working"], saved())
+    stop()
+    wait(lambda: "while you were working" in gmux("text", "one"), gmux("text", "one"))
+    assert "while you were working" not in gmux("text", "two")
+    print("ok  carries on when asked to, and only what was at work")
+
+    # Things that are not there any more.
+    wait(lambda: all(i["resumes"] for n, i in ls().items() if n != "deploy"), ls())
+    time.sleep(.5)
+    stop()
+    os.rename(DIR + "/a", DIR + "/away")
+    os.remove(f"{home}/.claude/projects/p/{before['two']['conversation']}.jsonl")
+    wait(lambda: ls()["one"]["state"] == "error" and "not there any more" in ls()["one"]["message"], ls())
+    wait(lambda: "args:" in gmux("text", "two"), gmux("text", "two"))
+    assert "--resume" not in gmux("text", "two"), gmux("text", "two")
+    stop()
+    os.rename(DIR + "/away", DIR + "/a")
+    wait(lambda: f"--resume {before['one']['conversation']}" in gmux("text", "one"), gmux("text", "one"))
+    r = subprocess.run([BIN, "new", "-C", DIR + "/nope"], env=ENV, capture_output=True, text=True)
+    assert r.returncode == 1 and "is not there" in r.stderr, r
+    os.remove(home + "/bin/claude")
+    x = gmux("new", "-n", "none", "-C", DIR + "/a", "--agent", "claude")
+    wait(lambda: "not installed" in ls()["none"]["message"], ls())
+    gmux("kill", x)
+    print("ok  missing folder, conversation, program: said so, and back once it is there")
+
+    pid, n = service_pid(), len(ls())
+    os.makedirs(DIR + "/own")
+    old, ENV["GMUX_SOCKET"] = ENV["GMUX_SOCKET"], DIR + "/own/s.sock"
+    s = gmux("new", "-n", "kept", "-C", DIR + "/c", "--", "/bin/sh", "-c", "sleep 99")
+    pid = service_pid()
+    shutil.rmtree(DIR + "/own")
+    wait(lambda: os.path.exists(DIR + "/own/s.sock"), "no new door")
+    assert service_pid() == pid and "kept" in ls() and "deleted or moved" in watch()["problems"][0], watch()
+    gmux("dismiss")
+    assert not watch()["problems"]
+    assert os.path.exists(DIR + "/own/s.layout.json")
+    gmux("edit", json.dumps({"op": "add_space", "name": "Precious"}))
+    stop()
+    gmux("ls"); stop()
+    open(DIR + "/own/s.layout.json", "w").write("{broken")
+    open(DIR + "/own/s.sessions.json", "w").write("[1,")
+    assert "Precious" in gmux("spaces") and len(watch()["problems"]) == 3, watch()
+    assert len(glob.glob(DIR + "/own/*damaged*")) == 2
+    stop()
+    ENV["GMUX_SOCKET"] = old
+    print("ok  own folder deleted, own files damaged: goes on, and nothing is thrown away")
+
+    gmux("edit", json.dumps({"op": "option", "key": "resume", "on": False}))
+    stop()
+    assert not ls()
+    print("ok  nothing comes back when that is off")
+
+
 def latency(argv, n=1500):
     w = Window(argv)
     w.until(b"ready")
@@ -235,11 +364,11 @@ def measure():
 
 
 if __name__ == "__main__":
-    what = sys.argv[1:] or ["check", "measure"]
+    what = sys.argv[1:] or ["check", "restart", "measure"]
     try:
         gmux("ls")
         for w in what:
-            {"check": check, "measure": measure}[w]()
+            {"check": check, "restart": restart, "measure": measure}[w]()
     finally:
         try:
             os.kill(service_pid(), signal.SIGTERM)

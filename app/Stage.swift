@@ -18,6 +18,7 @@ final class Stage: NSView {
     enum Side { case left, right, top, bottom, middle }
     /// Where a drop would go.
     private let target = NSView()
+    let search = SearchBar()
     /// The part in use alone, the others behind it.
     var zoomed = false {
         didSet {
@@ -38,6 +39,7 @@ final class Stage: NSView {
         target.layer?.borderWidth = 2
         target.isHidden = true
         addSubview(target)
+        addSubview(search)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -122,6 +124,7 @@ final class Stage: NSView {
     func show(_ item: Item?, focus: Int?) {
         let ids = item?.sessions ?? []
         let moved = item?.id != tab?.id
+        if moved { search.close() }
         tab = item
         focused = focus ?? ids.first
         if moved || ids.count < 2 { zoomed = false }
@@ -190,9 +193,16 @@ final class Stage: NSView {
     /// Nothing is drawn for a window nobody can see. Test windows lie behind others.
     var onScreen: Bool { Controller.test != nil || window?.occlusionState.contains(.visible) ?? true }
 
+    func find(_ text: String? = nil) {
+        guard let t = current?.term else { return }
+        search.open(t, text)
+        place()
+    }
+
     func focus(_ session: Int) { if let p = pane(session) { window?.makeFirstResponder(p.term) } }
 
     func drop(_ p: Pane) {
+        if search.term === p.term { search.close() }
         p.removeFromSuperview()
         p.term.dispose()
         panes.removeAll { $0 === p }
@@ -262,6 +272,11 @@ final class Stage: NSView {
         })
         while lines.count > n { lines.removeLast().removeFromSuperview() }
         for l in lines { addSubview(l) }        // above the terminals
+        if !search.isHidden {
+            addSubview(search)
+            let f = search.term.flatMap { t in visible.first { $0.term === t } }?.frame ?? bounds
+            search.frame = NSRect(x: max(f.maxX - 312, f.minX + 4), y: f.minY + ((tab?.isSplit ?? false) ? 32 : 8), width: min(300, f.width - 8), height: 36)
+        }
     }
 
     private var dragged: (Int, Double)?
@@ -357,7 +372,7 @@ final class PaneBar: NSView, NSDraggingSource {
         session = s.id
         state.set(look)
         icon.image = s.kind.badge(16)
-        let t = s.name + "  ·  " + s.detail + (l.on("context") ? s.context.map { "  ·  \($0)%" } ?? "" : "")
+        let t = s.name + "  ·  " + s.detail + (l.on("context") ? s.context.map { "  ·  \($0)%" } ?? "" : "") + (s.git.isEmpty ? "" : "  ·  " + s.git)
         if name.stringValue != t { name.stringValue = t }
     }
 

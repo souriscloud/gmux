@@ -64,6 +64,10 @@ pub enum Request {
     /// Names a session; empty goes back to its folder's name.
     Rename { session: String, name: String },
     Version,
+    /// Lines with this text, in any session.
+    Find { text: String },
+    /// The person has read what went wrong.
+    Dismiss,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -81,6 +85,14 @@ pub struct Info {
     /// How full the agent's context is, in percent.
     #[serde(default)]
     pub context: Option<u8>,
+    /// Of the folder it is in, if that is a repository.
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub changes: u32,
+    /// Comes back in the same conversation after a restart.
+    #[serde(default)]
+    pub resumes: bool,
     /// Of the account it runs on.
     #[serde(default)]
     pub limits: Vec<Limit>,
@@ -111,6 +123,9 @@ pub struct Info {
 pub struct World {
     pub sessions: Vec<Info>,
     pub layout: Layout,
+    /// What went wrong and was worked around, until it is dismissed.
+    #[serde(default)]
+    pub problems: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug)]
@@ -123,6 +138,8 @@ pub struct Reply {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<Info>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<Vec<(u32, String)>>,
 }
 
 pub fn write_frame(w: &mut impl Write, kind: u8, body: &[u8]) -> io::Result<()> {

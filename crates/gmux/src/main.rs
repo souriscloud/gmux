@@ -1,5 +1,7 @@
+mod agents;
 mod client;
 mod dirs;
+mod git;
 mod layout;
 mod meter;
 mod proto;
@@ -21,6 +23,7 @@ gmux send <session> [--no-enter] [--force] <text>
                                             type into a session; refused while it waits
                                             for an approval or an answer
 gmux text <session>                         print its screen and scrollback
+gmux find <text>                            lines with this text, in every session
 gmux watch                                  print the list on every change
 gmux kill <session>… | --all                end sessions
 gmux rename <session> <name>
@@ -28,30 +31,18 @@ gmux spaces                                 spaces, groups, tabs and splits
 gmux edit <json>                            change them, e.g. '{\"op\":\"add_space\",\"name\":\"Work\"}'
 gmux dirs                                   folders to start in, recent ones first
 gmux status                                 the service: process, version, sessions, memory
-gmux stop                                   end the service and every session
+gmux stop                                   end the service; agents and shells are opened
+                                            again when it next starts
 gmux serve                                  run the service (starts by itself)";
 
 /// An agent the way it would run if typed into a new terminal window.
 fn login(agent: &str, place: &layout::Place) -> io::Result<Vec<String>> {
-    let shell = unsafe {
-        let p = libc::getpwuid(libc::getuid());
-        if p.is_null() { "/bin/zsh".into() } else { std::ffi::CStr::from_ptr((*p).pw_shell).to_string_lossy().into_owned() }
-    };
-    let line = match agent {
-        "shell" => return Ok(vec![shell, "-l".into()]),
-        "claude" => {
-            let mut l = client::world()?.layout;
-            let home = l.target(place).ok().and_then(|s| s.env.get("CLAUDE_CONFIG_DIR").cloned());
-            match meter::claude_settings(home.as_deref(), service::socket_path().parent().unwrap()) {
-                Ok(p) if l.on("claude_meter") => format!("claude --settings '{}'", p.display()),
-                _ => "claude".into(),
-            }
-        }
-        "codex" | "agy" => agent.into(),
-        "cursor" => "cursor-agent".into(),
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown agent {agent}"))),
-    };
-    Ok(vec![shell, "-l".into(), "-i".into(), "-c".into(), line])
+    let mut l = client::world()?.layout;
+    let mut env: std::collections::BTreeMap<_, _> = std::env::vars().collect();
+    env.extend(l.target(place).map(|s| s.env.clone()).unwrap_or_default());
+    let dir = service::socket_path();
+    let settings = (agent == "claude" && l.on("claude_meter")).then(|| meter::claude_settings(&agents::Homes::new(&env).claude, dir.parent().unwrap_or("/".as_ref())).ok()).flatten();
+    agents::command(agent, "", false, settings.as_deref())
 }
 
 fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
@@ -67,7 +58,10 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
             while let Some(a) = args.next() {
                 match a.as_str() {
                     "-n" => name = Some(args.next().ok_or_else(|| bad("-n needs a name"))?),
-                    "-C" => cwd = std::fs::canonicalize(args.next().ok_or_else(|| bad("-C needs a folder"))?)?,
+                    "-C" => {
+                        let d = args.next().ok_or_else(|| bad("-C needs a folder"))?;
+                        cwd = std::fs::canonicalize(&d).map_err(|e| io::Error::other(if e.kind() == io::ErrorKind::NotFound { format!("the folder {d} is not there") } else { format!("cannot use {d}: {e}") }))?;
+                    }
                     "--agent" => agent = Some(args.next().unwrap_or_default()),
                     "--place" => place = serde_json::from_str(&args.next().unwrap_or_default())?,
                     "--space" => {
@@ -179,6 +173,12 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
                 }
             }
         }
+        Some("find") => {
+            for (id, line) in client::ask(&Request::Find { text: args.collect::<Vec<_>>().join(" ") })?.found.unwrap_or_default() {
+                println!("{id}\t{line}");
+            }
+        }
+        Some("dismiss") => drop(client::ask(&Request::Dismiss)?),
         Some("dirs") => {
             let mut out = io::BufWriter::new(io::stdout().lock());
             for d in dirs::list() {

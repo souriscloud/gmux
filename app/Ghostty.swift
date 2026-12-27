@@ -7,6 +7,8 @@ final class Ghostty {
     private(set) var app: ghostty_app_t!
     private var config: ghostty_config_t!
     /// Ghostty actions the window handles (new tab, go to tab, …).
+    /// Search in a terminal: asked for, how many, which one.
+    var onSearch: (TerminalView, Int?, Int?) -> Void = { _, _, _ in }
     var onAction: (ghostty_action_s) -> Bool = { _ in false }
 
     private init() {
@@ -121,6 +123,16 @@ final class Ghostty {
             return true
         }
         if action.tag == GHOSTTY_ACTION_RING_BELL { return true }       // the service hears it
+        if target.tag == GHOSTTY_TARGET_SURFACE, let v = view(ghostty_surface_userdata(target.target.surface)) {
+            switch action.tag {
+            case GHOSTTY_ACTION_START_SEARCH: DispatchQueue.main.async { shared.onSearch(v, nil, nil) }
+            case GHOSTTY_ACTION_SEARCH_TOTAL: let n = Int(action.action.search_total.total); DispatchQueue.main.async { shared.onSearch(v, n, nil) }
+            case GHOSTTY_ACTION_SEARCH_SELECTED: let n = Int(action.action.search_selected.selected); DispatchQueue.main.async { shared.onSearch(v, nil, n) }
+            case GHOSTTY_ACTION_END_SEARCH: break
+            default: return shared.onAction(action)
+            }
+            return true
+        }
         return shared.onAction(action)
     }
 }

@@ -48,6 +48,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
             for x in space.sessions.compactMap(c.session) {
                 let i = add("\(x.name) — \(x.detail.prefix(50))", #selector(open(_:)), tag: x.id)
                 i.image = x.kind.badge(16)
+                if x.doing.blocked {
+                    // With the option key held.
+                    let a = add("Answer \(x.name) in a Small Window", #selector(answer(_:)), tag: x.id)
+                    a.image = i.image
+                    a.isAlternate = true
+                    a.keyEquivalentModifierMask = .option
+                }
                 if x.attention || x.doing == .working { i.badge = NSMenuItemBadge(string: x.doing.words) }
             }
         }
@@ -59,7 +66,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         m.addItem(.separator())
         if let s {
             if !s.current { _ = add("Restart Service to Finish Updating…", #selector(restart)) }
-            _ = add(s.sessions > 0 ? "Stop Service and End All Sessions…" : "Stop Service", #selector(stop))
+            _ = add(s.sessions > 0 ? "Stop Service…" : "Stop Service", #selector(stop))
         } else {
             _ = add("Start Service", #selector(start))
         }
@@ -69,6 +76,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     @objc private func open(_ i: NSMenuItem) { controller?.present(i.tag) }
+    @objc private func answer(_ i: NSMenuItem) { controller?.answer(i.tag) }
     @objc private func show() { controller?.present(nil) }
     @objc private func new() { controller?.newSession() }
     @objc private func settings() { controller?.settings() }
@@ -85,16 +93,17 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private func confirmed(_ title: String, _ button: String) -> Bool {
         let live = controller?.world.sessions ?? []
         if live.isEmpty { return true }
+        let back = controller?.world.layout.on("resume") ?? false && live.allSatisfy { $0.resumes != nil }
         NSApp.activate()
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = title
-        a.informativeText = "This ends every session and stops the programs in them:\n\n" + live.map { "• " + $0.name + ($0.doing == .working ? " (working)" : "") }.joined(separator: "\n")
+        a.informativeText = (back ? "The programs stop now. When the service starts again, agents reopen in their conversations and shells in their folders; other programs do not start again.\n\n" : "This ends every session and stops the programs in them:\n\n") + live.map { "• " + $0.name + ($0.doing == .working ? " (working)" : "") }.joined(separator: "\n")
         a.addButton(withTitle: "Cancel")
         a.addButton(withTitle: button).hasDestructiveAction = true
         return a.runModal() == .alertSecondButtonReturn
     }
 
-    @objc private func stop() { if confirmed("Stop the gmux service?", "Stop and End Sessions") { Service.stop() } }
-    @objc private func restart() { if confirmed("Restart the gmux service?", "Restart and End Sessions") { Service.stop(thenStart: true) } }
+    @objc private func stop() { if confirmed("Stop the gmux service?", "Stop") { Service.stop() } }
+    @objc private func restart() { if confirmed("Restart the gmux service?", "Restart") { Service.stop(thenStart: true) } }
 }

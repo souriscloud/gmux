@@ -62,6 +62,13 @@ final class TerminalView: NSView, NSTextInputClient {
         return s.columns > 0 && s.rows > 0 ? "\(s.columns)x\(s.rows)" : nil
     }
 
+    /// One of Ghostty's own actions, as in its `keybind` setting.
+    @discardableResult
+    func act(_ action: String) -> Bool {
+        guard let surface else { return false }
+        return action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
+    }
+
     func setVisible(_ on: Bool) {
         if let surface { ghostty_surface_set_occlusion(surface, on) }
     }

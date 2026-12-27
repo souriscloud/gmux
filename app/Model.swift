@@ -4,6 +4,7 @@ import AppKit
 struct World: Decodable {
     var sessions: [Session] = []
     var layout = Layout()
+    var problems: [String]?
 }
 
 struct Layout: Decodable, Equatable {
@@ -11,7 +12,7 @@ struct Layout: Decodable, Equatable {
     var options: [String: Bool] = [:]
 
     init(spaces: [Space] = []) { self.spaces = spaces }
-    func on(_ option: String) -> Bool { options[option] ?? true }
+    func on(_ option: String) -> Bool { options[option] ?? (option != "carry_on") }
     /// Whether its tab, group or space is muted: "", "done" or "all".
     func mute(_ session: Int) -> String {
         guard let t = tab(with: session) else { return "" }
@@ -133,6 +134,9 @@ extension Session {
     var label: String { kind != .shell || (running ?? "").isEmpty ? kind.title : running! }
     var busy: Bool { kind != .shell || !(running ?? "").isEmpty }
     var folder: String { (cwd as NSString).abbreviatingWithTildeInPath }
+    /// `main ±3`
+    var git: String { (branch ?? "").isEmpty ? "" : branch! + ((changes ?? 0) > 0 ? " ±\(changes!)" : "") }
+    static let interrupted = "Interrupted by a restart"
     var detail: String {
         let m = message ?? ""
         if doing.needs { return doing.words.prefix(1).uppercased() + doing.words.dropFirst() + (m.isEmpty ? "" : " · " + m) }

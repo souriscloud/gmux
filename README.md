@@ -37,6 +37,8 @@ folder and a profile: variables such as `CLAUDE_CONFIG_DIR` for its sessions.
 | ⇧⌘⏎ | the part in use alone, and back |
 | ⌃⌥⌘ arrows, ⇧⌥⌘ arrows | move the divider, swap with that part |
 | ⌃⇧⌘ ↑↓ | move the tab |
+| ⌥⌘⏎ | answer the next one that is blocked in a small window, wherever you are |
+| ⌘F, ⌘G, ⇧⌘G | find in this terminal; `find text` in ⌘K looks in all |
 | ⌘, | features on and off |
 | ⌘Q, ⌥⌘Q | close to the menu bar, quit; sessions run on |
 
@@ -45,6 +47,14 @@ follows: working, finished, failed, or waiting for approval, an answer or a
 sign-in. `gmux send` refuses to type into one that waits. Context and limits
 come from Claude's status line (sessions started here get `--settings` for it;
 your own settings and status line stay) and from Codex's session files.
+
+When the service starts again, after an update, a crash or a reboot, agents
+reopen in the same conversation and shells in the same folder. What runs is
+noted in `~/.gmux/gmux.sessions.json`, without your environment. Any other
+command is not run a second time by itself. Work that was cut off is marked, and
+goes on by itself only if you switch that on. A missing folder, conversation or
+program is said and nothing else is touched; a damaged file of ours is put aside
+as `*.damaged-*` and the last good one is used.
 
 `tests/scene.py` fills a service with made-up agents; `GMUX_TEST=walk` runs the
 app through them.

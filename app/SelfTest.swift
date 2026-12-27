@@ -178,6 +178,15 @@ extension Controller {
         func n(_ s: String) -> Int { names[s] ?? 0 }
         func tab(_ s: String) -> Int { world.layout.tab(with: n(s))?.id ?? 0 }
         func have() -> Int { world.layout.tab(with: n("shop"))?.sessions.count ?? 0 }
+        // Dragging, shortcuts and calling for attention.
+        func order() -> String {
+            func name(_ t: Item) -> String { t.sessions.map { session($0)?.name ?? "?" }.joined(separator: "|") }
+            return current!.items.map { $0.group ? "{" + $0.tabs.map(name).joined(separator: " ") + "}" : name($0) }.joined(separator: " ")
+        }
+        func check(_ what: String, _ want: String, _ f: @escaping () -> Void, _ see: @escaping () -> String = order) {
+            steps.append((what, f, { let n = see(); return (n, n == want) }, want))
+        }
+        check("branch and changes", "true", {}, { [self] in String((session(n("logs"))?.git ?? "").hasPrefix("main")) })
         step("choose gmux", "Home [\(n("gmux"))] focus \(n("gmux"))") { self.select(session: n("gmux")) }
         step("choose a split's part", "Home [\([n("shop"), n("logs"), n("review")].map(String.init).sorted().joined(separator: ","))] focus \(n("logs"))") { self.select(session: n("logs")) }
         step("part to the left", "Home [\([n("shop"), n("logs"), n("review")].map(String.init).sorted().joined(separator: ","))] focus \(n("shop"))") { self.paneLeft() }
@@ -193,14 +202,6 @@ extension Controller {
         }
         step("split with a new shell", "Home [") { self.split(n("web"), down: true) }
 
-        // Dragging, shortcuts and calling for attention.
-        func order() -> String {
-            func name(_ t: Item) -> String { t.sessions.map { session($0)?.name ?? "?" }.joined(separator: "|") }
-            return current!.items.map { $0.group ? "{" + $0.tabs.map(name).joined(separator: " ") + "}" : name($0) }.joined(separator: " ")
-        }
-        func check(_ what: String, _ want: String, _ f: @escaping () -> Void, _ see: @escaping () -> String = order) {
-            steps.append((what, f, { let n = see(); return (n, n == want) }, want))
-        }
         func key(_ s: String, _ m: NSEvent.ModifierFlags) {
             let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: 0)!
             if !NSApp.mainMenu!.performKeyEquivalent(with: e) { print("    no menu item for", s) }
@@ -283,6 +284,26 @@ extension Controller {
             shape = frames()
             mouse(.leftMouseDown, p); mouse(.leftMouseDragged, NSPoint(x: p.x + 70, y: p.y + 70)); mouse(.leftMouseUp, NSPoint(x: p.x + 70, y: p.y + 70))
         }, { String(frames() != shape) })
+        // Answering in the small window.
+        check("small window", "orbit", { self.select(session: n("web")); tell("orbit", "blocked:kind=permission:msg=QXBwbHk/"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { key("\r", [.command, .option]) } }, { self.peek.isVisible ? self.peek.session.flatMap { self.session($0)?.name } ?? "-" : "-" })
+        check("shows its terminal", "true", {}, { [self] in String(session(n("orbit"))?.attached ?? false) })
+        check("command W there", "2 false", { _ = self.peek.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!) }, { [self] in "\(["orbit", "web"].filter { session(n($0)) != nil }.count) \(peek.isVisible)" })
+        check("goes once answered", "true false", { self.answer(n("orbit")); let was = self.peek.isVisible; mark = was ? 1 : 0; tell("orbit", "working") }, { [self] in "\(mark == 1) \(peek.isVisible)" })
+        // Notifications: only what is new, and only while away.
+        var gone = true
+        func news() -> [Int] { notifier.update(wanting(world.sessions).filter { !isSeen($0.id) }, on: world.layout.on("notify"), away: { gone }, still: { _ in nil }) }
+        var heard: [Int] = []
+        check("no old news", "[]", {}, { "\(news())" })
+        check("news", "[\(n("orbit"))]", { heard = []; self.service.onWorld = { [self] in let was = wanting(world.sessions).map(\.id); update($0); heard += wanting(world.sessions).map(\.id).filter { !was.contains($0) } }; tell("orbit", "blocked:kind=question") }, { "\(heard)" })
+        // Looking for text.
+        check("find here", "1 of 1", { self.select(session: n("notes")); Service.run(["send", String(n("notes")), "echo need''le"]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.stage.find("needle"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.stage.search.step(false) } } }, { self.stage.search.shown })
+        check("and done", "true", { self.stage.search.close() }, { [self] in String(stage.search.isHidden && window.firstResponder === stage.current?.term) })
+        check("find everywhere", "needle notes", {}, { [self] in typed("find needle").first.map { "\($0.title) \($0.detail)" } ?? "-" })
+        check("find nothing", "“zzqq” is in no session", {}, { [self] in typed("find zzqq").first?.title ?? "-" })
+        // Its folder deleted under a running service.
+        check("folder deleted", "true", { try? FileManager.default.removeItem(atPath: (Service.socketPath as NSString).deletingLastPathComponent) }, { [self] in String((world.problems ?? []).contains { $0.contains("deleted or moved") } && world.sessions.count > 5) })
+        check("and it still works", "Again", { Service.change(["rename", String(n("notes")), "Again"]) }, { [self] in session(n("notes"))?.name ?? "-" })
+        check("dismissed", "0", { self.shotNotice(); Service.change(["dismiss"]) }, { [self] in String(world.problems?.count ?? 0) })
         check("feature off", "false", { Service.edit("option", ["key": "context", "on": false]) }, { String(self.world.layout.on("context")) })
         check("and on", "true", { Service.edit("option", ["key": "context", "on": true]) }, { String(self.world.layout.on("context")) })
 check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group(of: tab("gmux"))!.id, "collapsed": true]) }, { String(self.sidebar.line(tab("gmux"))) })
@@ -309,10 +330,24 @@ check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group
         go()
     }
 
+    private func shotNotice() {
+        guard let v = window.contentView, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: r)
+        try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "gmux-notice.png"))
+    }
+
     private func void(_: Int32) {}
 
+    /// The first that waits, in the small window, for a screenshot.
+    func tryPeek() {
+        if let s = world.sessions.first(where: { !$0.doing.blocked }) { select(session: s.id) }
+        answerNext()
+        print("window", peek.windowNumber, window.windowNumber)
+        fflush(stdout)
+    }
+
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

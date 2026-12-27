@@ -16,7 +16,7 @@ def gmux(*a, env={}, **k):
 
 
 def edit(**e): return gmux("edit", json.dumps(e))
-def shell(name, *place): return gmux("new", "-n", name, *place, "-C", "/tmp", "--", "/bin/bash", "--norc", "-i")
+def shell(name, *place, folder="/tmp"): return gmux("new", "-n", name, *place, "-C", folder, "--", "/bin/bash", "--norc", "-i")
 
 
 def fake(name, agent, title, state="", *place, context=None):
@@ -45,7 +45,7 @@ web = fake("web", "cursor-agent", "Polish the header", "working")
 orbit = fake("orbit", "agy", "Gaze focus")
 shell("notes")
 shop = fake("shop", "claude", "Checkout flow", "working", context=92)
-logs = shell("logs", "--split", shop)
+logs = shell("logs", "--split", shop, folder=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 fake("review", "codex", "Review the diff", "", "--split", logs, "--down")
 fake("invoices", "claude", "Export to PDF", "", "--space", client, context=12)
 fake("shader", "agy", "Water", "working", "--space", lab)

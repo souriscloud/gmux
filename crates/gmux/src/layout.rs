@@ -175,11 +175,72 @@ impl Item {
 type Done = Result<Option<u32>, String>;
 
 impl Layout {
-    pub fn load(text: Option<String>) -> Layout {
-        let mut l: Layout = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        l.keep(&HashSet::new());
+    /// Takes any JSON that has the right shape and makes it hold together.
+    pub fn load(text: &str, alive: &HashSet<u32>) -> Result<Layout, String> {
+        let mut l: Layout = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        l.mend();
+        l.keep(alive);
+        l.at_least_one();
+        Ok(l)
+    }
+
+    pub fn new() -> Layout {
+        let mut l = Layout::default();
         l.at_least_one();
         l
+    }
+
+    /// Someone may have edited the file: no number twice, no half splits.
+    fn mend(&mut self) {
+        fn sound(mut n: Node, seen: &mut HashSet<u32>) -> Option<Node> {
+            if let Some(s) = n.session {
+                return seen.insert(s).then(|| Node::leaf(s));
+            }
+            let mut parts: Vec<Node> = n.parts.drain(..).filter_map(|p| sound(p, seen)).collect();
+            if parts.len() < 2 {
+                return parts.pop();
+            }
+            parts.truncate(2);
+            n.ratio = if n.ratio.is_finite() { n.ratio.clamp(0.08, 0.92) } else { 0.5 };
+            Some(Node { parts, ..n })
+        }
+        let mut seen = HashSet::new();
+        for i in self.spaces.iter_mut().flat_map(|s| s.items.iter_mut()) {
+            i.root = if i.group { None } else { i.root.take().and_then(|r| sound(r, &mut seen)) };
+            i.tabs.retain(|t| i.group && !t.group);
+            for t in &mut i.tabs {
+                t.root = t.root.take().and_then(|r| sound(r, &mut seen));
+            }
+        }
+        let (mut next, mut ids) = (self.next, HashSet::new());
+        self.each_id(&mut |id| next = next.max(*id));
+        self.each_id(&mut |id| {
+            if *id == 0 || !ids.insert(*id) {
+                next += 1;
+                *id = next;
+            }
+        });
+        self.next = next;
+    }
+
+    fn each_id(&mut self, f: &mut dyn FnMut(&mut u32)) {
+        fn splits(n: &mut Node, f: &mut dyn FnMut(&mut u32)) {
+            if n.session.is_none() {
+                f(&mut n.id);
+                n.parts.iter_mut().for_each(|p| splits(p, f));
+            }
+        }
+        for s in &mut self.spaces {
+            f(&mut s.id);
+            for i in &mut s.items {
+                f(&mut i.id);
+                i.root.iter_mut().for_each(|r| splits(r, f));
+                for t in &mut i.tabs {
+                    f(&mut t.id);
+                    t.root.iter_mut().for_each(|r| splits(r, f));
+                }
+            }
+        }
     }
 
     fn at_least_one(&mut self) {
@@ -277,7 +338,7 @@ impl Layout {
         }
     }
 
-    fn sessions(&self) -> HashSet<u32> {
+    pub fn sessions(&self) -> HashSet<u32> {
         self.spaces.iter().flat_map(|s| s.items.iter()).flat_map(|i| i.sessions()).collect()
     }
 
@@ -288,7 +349,8 @@ impl Layout {
     }
 
     pub fn on(&self, option: &str) -> bool {
-        self.options.get(option).copied().unwrap_or(true)
+        // Going on by itself costs money and can do things, so only when asked to.
+        self.options.get(option).copied().unwrap_or(option != "carry_on")
     }
 
     /// Whether a session's state may call for someone, by the strictest of
@@ -538,7 +600,7 @@ mod tests {
     use super::*;
 
     fn with(n: u32) -> Layout {
-        let mut l = Layout::load(None);
+        let mut l = Layout::new();
         for s in 1..=n {
             l.started(s + 100, &Place::default()).unwrap();
         }
@@ -688,9 +750,24 @@ mod tests {
         l.edit(Edit::Group { tabs: vec![t], name: "Api".into(), color: "".into() }).unwrap();
         let home = l.spaces[0].id;
         l.edit(Edit::Env { id: home, key: "X".into(), value: "1".into() }).unwrap();
-        let back = Layout::load(Some(serde_json::to_string(&l).unwrap()));
+        let back = Layout::load(&serde_json::to_string(&l).unwrap(), &HashSet::new()).unwrap();
         assert_eq!(show(&back), "Home[{Api: }]");
         assert_eq!(back.spaces[0].env["X"], "1");
-        assert_eq!(show(&Layout::load(Some("rubbish".into()))), "Home[]");
+        assert!(Layout::load("rubbish", &HashSet::new()).is_err());
+        let back = Layout::load(&serde_json::to_string(&l).unwrap(), &[101].into()).unwrap();
+        assert_eq!(show(&back), "Home[{Api: 101}]");
+    }
+
+    #[test]
+    fn mends_what_someone_edited() {
+        let text = r#"{"spaces":[{"id":4,"name":"A","items":[
+            {"id":4,"root":{"parts":[{"session":1},{"parts":[{"session":1},{"session":2}]}],"ratio":7}},
+            {"id":9,"root":{"parts":[]}}, {"id":9,"group":true,"tabs":[{"root":{"session":3}},{"group":true}]}]}]}"#;
+        let l = Layout::load(text, &[1, 2, 3].into()).unwrap();
+        assert_eq!(show(&l), "A[(1|2) {: 3}]");
+        let mut ids = Vec::new();
+        l.clone().each_id(&mut |i| ids.push(*i));
+        let all: HashSet<_> = ids.iter().copied().collect();
+        assert_eq!((all.len(), all.contains(&0)), (ids.len(), false));
     }
 }

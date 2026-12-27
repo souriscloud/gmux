@@ -6,7 +6,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static let test = ProcessInfo.processInfo.environment["GMUX_TEST"]
     static let defaults = test == nil ? UserDefaults.standard : UserDefaults(suiteName: "gmux-test")!
 
-    private let service = Service()
+    let service = Service()
     var world = World()
     /// When a session was last in use, and what of it was reported as seen.
     private var visits: [Int: Int] = [:], visit = 0, told: [Int: Int] = [:]
@@ -14,12 +14,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The tab last used in each space, the session last used in each tab.
     private var lastTab: [Int: Int] = [:], lastSession: [Int: Int] = [:]
     private var wanted: Int?
+    /// The last search through all sessions.
+    var found: (text: String, lines: [(Int, String)]?) = ("", nil)
     var window: NSWindow!
     let stage = Stage()
     private(set) lazy var sidebar = Sidebar(self)
     let palette = Palette(), folders = Folders()
     var bar: MenuBar!
     private let header = Header()
+    private(set) lazy var peek = Peek()
+    let notifier = Notifier()
     private let empty = NSTextField(labelWithString: "")
 
     var current: Space? { world.layout.space(spaceID) ?? world.layout.spaces.first }
@@ -42,6 +46,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stage.onClose = { [weak self] in self?.end([$0]) }
         stage.onRatio = { Service.edit("ratio", ["id": $0, "ratio": $1]) }
         stage.onDrop = { [weak self] in self?.drop($0, on: $1, $2) }
+        Ghostty.shared.onSearch = { [weak self] t, n, i in
+            guard let bar = self?.stage.search else { return }
+            if n == nil, i == nil { if self?.stage.current?.term === t { self?.stage.find() } } else if bar.term === t { bar.found(total: n, at: i) }
+        }
+        notifier.onOpen = { [weak self] in self?.present($0) }
+        notifier.onAnswer = { [weak self] in self?.answer($0) }
+        notifier.start()
         stage.onEven = { [weak self] in if let t = self?.tab { Service.edit("even", ["id": t.id]) } }
         stage.paneMenu = { [weak self] id in self.map { $0.menu($0.sessionCommands(id)) } }
 
@@ -117,7 +128,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: what is shown
 
-    private func update(_ new: World) {
+    func update(_ new: World) {
         let was = world
         world = new
         for p in stage.panes where session(p.session) == nil { stage.drop(p) }
@@ -136,6 +147,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         refresh()
+        if let id = peek.session { peek.update(session(id), session(id).map(look) ?? .init()) }
+        notifier.update(wanting(world.sessions).filter { !isSeen($0.id) && $0.id != peek.session }, on: world.layout.on("notify"),
+                        away: { [weak self] in !(self?.window.isKeyWindow ?? false) }, still: { [weak self] in self?.session($0) })
     }
 
     private func last(_ s: Space) -> Item? { s.tabs.first { $0.id == lastTab[s.id] } }
@@ -167,7 +181,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for p in stage.visible { if let s = session(p.session) { p.bar.set(s, look(s), world.layout) } }
         sidebar.update(by: step)
         let s = focused.flatMap(session)
-        let (name, sub) = (tab.map(title) ?? current?.name ?? "gmux", s?.detail ?? "")
+        let (name, sub) = (tab.map(title) ?? current?.name ?? "gmux", s.map { $0.detail + ($0.git.isEmpty ? "" : "  ·  " + $0.git) } ?? "")
         if window.title != name { window.title = name }
         if window.subtitle != sub { window.subtitle = sub }
         empty.stringValue = "Nothing in “\(current?.name ?? "gmux")” yet\n⌘T starts a session\n⌘K does everything else"
@@ -181,7 +195,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         seen()
     }
 
-    private func isSeen(_ id: Int) -> Bool { (window.isKeyWindow || Controller.test != nil) && focused == id }
+    func isSeen(_ id: Int) -> Bool { (window.isKeyWindow || Controller.test != nil) && focused == id }
 
     /// How a session looks: what just finished under someone's eyes is not news.
     func look(_ s: Session) -> StateView.Look {
@@ -322,6 +336,38 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func previousSpace() { stepSpace(-1) }
     @objc func nextHere() { if let s = waiting(here: true).first { select(session: s.id) } else { NSSound.beep() } }
     @objc func nextElsewhere() { if let s = waiting(here: false).first { select(session: s.id) } else { NSSound.beep() } }
+    @objc func answerNext() { if let s = wanting(world.sessions).first(where: { $0.doing.blocked && !isSeen($0.id) && $0.id != peek.session }) { answer(s.id) } else { NSSound.beep() } }
+    @objc func find() { stage.find() }
+    @objc func findNext() { stage.search.step(false) }
+    @objc func findPrevious() { stage.search.step(true) }
+
+    /// Its terminal in a small window of its own, which goes when it is answered.
+    func answer(_ id: Int) {
+        guard let s = session(id) else { return }
+        if stage.focused == id, window.isKeyWindow { return }
+        // A session shows in one place at a time.
+        if let p = stage.pane(id) {
+            if stage.visible.contains(p), window.isVisible, window.occlusionState.contains(.visible) { return present(id) }
+            stage.clear()
+        }
+        peek.onGo = { [weak self] in self?.present($0) }
+        peek.show(s, look(s))
+    }
+
+    /// Cut off by a restart, and told to go on.
+    func carryOn(_ all: [Session]) {
+        for s in all { Service.change(["send", String(s.id), "The terminal was restarted while you were working. Check what is already done, then continue where you left off."]) }
+    }
+
+    func showChanges(_ s: Session) {
+        let line = "(git -c color.status=always status -sb; echo; git diff --color=always HEAD) | less -R"
+        let place = String(decoding: (try? JSONSerialization.data(withJSONObject: ["split": s.id])) ?? Data(), as: UTF8.self)
+        Service.change(["new", "-n", "changes", "-C", s.cwd, "--place", place, "--", "/bin/sh", "-c", line]) { id in
+            self.wanted = id
+            self.update(self.world)
+        }
+    }
+
     @objc func settings() { open(settingsPage()) }
     @objc func zoom() { stage.zoomed.toggle() }
     @objc func arrowKey(_ i: NSMenuItem) {
@@ -386,7 +432,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidBecomeKey(_: Notification) { keyChanged(true) }
     func windowDidResignKey(_: Notification) { keyChanged(false) }
     private func keyChanged(_ on: Bool) {
-        ghostty_app_set_focus(Ghostty.shared.app, on)
+        if on || !(peek.isKeyWindow) { ghostty_app_set_focus(Ghostty.shared.app, on) }
         stage.visible.forEach { $0.term.windowFocus(on) }
         if on {
             seen()
@@ -424,7 +470,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item("End Session", #selector(endSession), "w"), item("End Whole Split", #selector(endTab), "w", [.command, .shift]),
             item("End All in This Space…", #selector(endSpace), ""), item("End All Sessions…", #selector(endAll), "w", [.command, .option]),
         ])
-        add("Edit", [item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll), "a")])
+        add("Edit", [item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll), "a"), .separator(),
+                     item("Find…", #selector(find), "f"), item("Find Next", #selector(findNext), "g"), item("Find Previous", #selector(findPrevious), "g", [.command, .shift])])
         add("Space", [
             item("New Space…", #selector(addSpace), "n", [.command, .shift]), item("Next Space", #selector(nextSpace), right, [.command, .control]), item("Previous Space", #selector(previousSpace), left, [.command, .control]), .separator(),
         ] + (1...9).map { item("Space \($0)", #selector(gotoSpace(_:)), String($0), .control, tag: $0 - 1) })
@@ -434,7 +481,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             + ways.enumerated().map { item("Swap \($1.0)", #selector(arrowKey(_:)), $1.1, [.command, .option, .shift], tag: 10 + $0) } + [.separator()]
             + [item("Move Tab Up", #selector(arrowKey(_:)), up, [.command, .control, .shift], tag: 22), item("Move Tab Down", #selector(arrowKey(_:)), down, [.command, .control, .shift], tag: 23)])
         add("Go", [
-            item("Next Waiting Here", #selector(nextHere), "u", [.command, .shift]), item("Next Waiting in Another Space", #selector(nextElsewhere), "u", [.command, .option]), .separator(),
+            item("Next Waiting Here", #selector(nextHere), "u", [.command, .shift]), item("Next Waiting in Another Space", #selector(nextElsewhere), "u", [.command, .option]), item("Answer in a Small Window", #selector(answerNext), "\r", [.command, .option]), .separator(),
             item("Next Tab", #selector(next as () -> Void), "]", [.command, .shift]), item("Previous Tab", #selector(previous), "[", [.command, .shift]), .separator(),
             item("Part to the Left", #selector(paneLeft), left, [.command, .option]), item("Part to the Right", #selector(paneRight), right, [.command, .option]),
             item("Part Above", #selector(paneUp), up, [.command, .option]), item("Part Below", #selector(paneDown), down, [.command, .option]), .separator(),

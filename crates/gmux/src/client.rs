@@ -54,7 +54,7 @@ pub fn world() -> io::Result<World> {
     }
 }
 
-/// Ends the service and with it every session.
+/// Ends the service. Its sessions are opened again when it next starts.
 pub fn stop() -> io::Result<()> {
     let Some(pid) = service_pid() else { return Ok(()) };
     unsafe { libc::kill(pid, libc::SIGTERM) };

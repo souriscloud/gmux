@@ -1,0 +1,299 @@
+import AppKit
+import GhosttyKit
+import UserNotifications
+
+/// The real terminal of a session that waits, over whatever is on the screen.
+/// Its question is answered with its own keys, so nothing has to be guessed.
+final class Peek: NSPanel, NSWindowDelegate {
+    private let state = StateView(), what = NSTextField(labelWithString: ""), hint = NSTextField(labelWithString: "⌘⏎ go there   ⌘W close")
+    private let body = NSView()
+    private var term: TerminalView?
+    private var asked = false, leaving = false
+    var session: Int? { term?.session }
+    var onGo: (Int) -> Void = { _ in }
+
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 820, height: 480), styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: true)
+        titlebarAppearsTransparent = true
+        titleVisibility = .hidden
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        appearance = NSAppearance(named: .darkAqua)
+        minSize = NSSize(width: 480, height: 260)
+        delegate = self
+        let glass = NSVisualEffectView(), fill = NSView()
+        glass.material = .hudWindow
+        glass.state = .active
+        contentView = glass
+        fill.wantsLayer = true
+        fill.layer?.backgroundColor = Ghostty.shared.background.cgColor
+        what.font = .systemFont(ofSize: 12, weight: .semibold)
+        what.lineBreakMode = .byTruncatingTail
+        what.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        for v in [fill, body, state, what, hint] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            glass.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            state.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 84), state.centerYAnchor.constraint(equalTo: glass.topAnchor, constant: 16),
+            state.widthAnchor.constraint(equalToConstant: 16), state.heightAnchor.constraint(equalToConstant: 16),
+            what.leadingAnchor.constraint(equalTo: state.trailingAnchor, constant: 8), what.centerYAnchor.constraint(equalTo: state.centerYAnchor),
+            hint.leadingAnchor.constraint(greaterThanOrEqualTo: what.trailingAnchor, constant: 12), hint.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -14), hint.centerYAnchor.constraint(equalTo: state.centerYAnchor),
+            body.topAnchor.constraint(equalTo: glass.topAnchor, constant: 32), body.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: glass.leadingAnchor), body.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+            fill.topAnchor.constraint(equalTo: body.topAnchor), fill.bottomAnchor.constraint(equalTo: body.bottomAnchor), fill.leadingAnchor.constraint(equalTo: body.leadingAnchor), fill.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+        ])
+        center()
+        if Controller.test == nil { setFrameAutosaveName("peek") }
+    }
+
+    override var canBecomeKey: Bool { true }
+
+    func show(_ s: Session, _ look: StateView.Look) {
+        drop()
+        contentView?.layoutSubtreeIfNeeded()
+        let t = TerminalView(session: s.id, scale: backingScaleFactor, size: body.bounds.size)
+        t.frame = body.bounds
+        t.autoresizingMask = [.width, .height]
+        t.onClose = { [weak self, weak t] in if let self, self.term === t { self.close() } }
+        body.addSubview(t)
+        term = t
+        asked = s.doing.blocked
+        leaving = false
+        update(s, look)
+        if Controller.test == nil { makeKeyAndOrderFront(nil) } else { orderBack(nil) }
+        makeFirstResponder(t)
+        t.setVisible(true)
+        t.windowFocus(isKeyWindow)
+    }
+
+    /// Once the question is answered there is nothing more to see here.
+    func update(_ s: Session?, _ look: StateView.Look) {
+        guard term != nil else { return }
+        guard let s else { return close() }
+        state.set(look)
+        what.stringValue = "\(s.name)  ·  \(s.detail)"
+        if s.doing.blocked { (asked, leaving) = (true, false) } else if asked, !leaving {
+            leaving = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in if let self, self.leaving { self.close() } }
+        }
+    }
+
+    private func drop() {
+        term?.removeFromSuperview()
+        term?.dispose()
+        term = nil
+    }
+
+    func windowWillClose(_: Notification) { drop() }
+    func windowDidBecomeKey(_: Notification) { focus(true) }
+    func windowDidResignKey(_: Notification) { focus(false) }
+    private func focus(_ on: Bool) {
+        ghostty_app_set_focus(Ghostty.shared.app, on)
+        term?.windowFocus(on)
+    }
+
+    /// The menu's shortcuts are about the main window: ⌘W there ends a session.
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard e.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: e) }
+        switch e.charactersIgnoringModifiers {
+        case "\r": if let id = session {
+            close()
+            onGo(id)
+        }
+        case "w", ".": close()
+        case "c": NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+        case "v": NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
+        default: break
+        }
+        return true
+    }
+}
+
+/// Mac notifications while gmux is not in front.
+final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+    /// What was told of each session: its state and since when.
+    private var told: [Int: String]?
+    var onOpen: (Int) -> Void = { _ in }, onAnswer: (Int) -> Void = { _ in }
+    private var center: UNUserNotificationCenter? { Controller.test == nil && Bundle.main.bundleIdentifier != nil ? .current() : nil }
+
+    func start() {
+        center?.delegate = self
+        let answer = UNNotificationAction(identifier: "answer", title: "Answer Here")
+        center?.setNotificationCategories([UNNotificationCategory(identifier: "blocked", actions: [answer], intentIdentifiers: [])])
+    }
+
+    /// `waiting` without what the person has in view; returns what is new.
+    @discardableResult
+    func update(_ waiting: [Session], on: Bool, away: @escaping () -> Bool, still: @escaping (Int) -> Session?) -> [Int] {
+        let now = Dictionary(waiting.map { ($0.id, "\($0.doing) \($0.since ?? 0)") }) { a, _ in a }
+        let was = told
+        told = now
+        // What waited before the app started is in the sidebar.
+        guard let was else { return [] }
+        let over = was.keys.filter { now[$0] == nil }.map(String.init)
+        if !over.isEmpty { center?.removeDeliveredNotifications(withIdentifiers: over) }
+        guard on else { return [] }
+        let new = waiting.filter { was[$0.id] != now[$0.id] }.map(\.id)
+        if !new.isEmpty, away() {
+            // Many states pass by themselves within a moment.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in for id in new { if away(), let s = still(id), s.attention { post(s) } } }
+        }
+        return new
+    }
+
+    private func post(_ s: Session) {
+        guard let center else { return }
+        let c = UNMutableNotificationContent()
+        c.title = "\(s.name) \(s.doing.words)"
+        c.body = (s.message ?? "").isEmpty ? s.kind.title + " · " + (s.title.isEmpty ? s.folder : s.title) : s.message!
+        c.userInfo = ["session": s.id]
+        if s.doing.blocked {
+            c.categoryIdentifier = "blocked"
+            c.sound = .default
+        }
+        // Asks the person the first time there is something to say.
+        center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            if ok { center.add(UNNotificationRequest(identifier: String(s.id), content: c, trigger: nil)) }
+        }
+    }
+
+    func userNotificationCenter(_: UNUserNotificationCenter, willPresent _: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
+
+    func userNotificationCenter(_: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        if let id = r.notification.request.content.userInfo["session"] as? Int {
+            DispatchQueue.main.async { r.actionIdentifier == "answer" ? self.onAnswer(id) : self.onOpen(id) }
+        }
+        done()
+    }
+}
+
+/// Looks for text in one terminal; Ghostty does the looking.
+final class SearchBar: NSView, NSSearchFieldDelegate {
+    let field = NSSearchField()
+    private let count = NSTextField(labelWithString: "")
+    private(set) weak var term: TerminalView?
+    private var total = 0, at = 0
+    var shown: String { count.stringValue }
+
+    init() {
+        super.init(frame: .zero)
+        let glass = NSVisualEffectView()
+        glass.material = .menu
+        glass.state = .active
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 10
+        glass.layer?.masksToBounds = true
+        field.placeholderString = "Find"
+        field.delegate = self
+        field.focusRingType = .none
+        count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        count.textColor = .secondaryLabelColor
+        count.alignment = .right
+        for v in [glass, field, count] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: topAnchor), glass.bottomAnchor.constraint(equalTo: bottomAnchor), glass.leadingAnchor.constraint(equalTo: leadingAnchor), glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+            field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), field.centerYAnchor.constraint(equalTo: centerYAnchor), field.trailingAnchor.constraint(equalTo: count.leadingAnchor, constant: -8),
+            count.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), count.centerYAnchor.constraint(equalTo: centerYAnchor), count.widthAnchor.constraint(equalToConstant: 62),
+        ])
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func open(_ t: TerminalView, _ text: String? = nil) {
+        if term !== t { term?.act("end_search") }
+        term = t
+        isHidden = false
+        if let text { field.stringValue = text }
+        window?.makeFirstResponder(field)
+        look()
+    }
+
+    func close() {
+        guard !isHidden else { return }
+        isHidden = true
+        term?.act("end_search")
+        if let term { window?.makeFirstResponder(term) }
+        term = nil
+    }
+
+    func step(_ back: Bool) { term?.act(back ? "navigate_search:previous" : "navigate_search:next") }
+
+    func found(total t: Int?, at a: Int?) {
+        if let t { total = max(t, 0) }
+        if let a { at = a + 1 }
+        count.stringValue = field.stringValue.isEmpty ? "" : total == 0 ? "none" : at > 0 ? "\(at) of \(total)" : "\(total)"
+    }
+
+    private func look() {
+        (total, at) = (0, 0)
+        term?.act("search:" + field.stringValue)
+        found(total: nil, at: nil)
+    }
+
+    func controlTextDidChange(_: Notification) { look() }
+
+    func control(_: NSControl, textView _: NSTextView, doCommandBy s: Selector) -> Bool {
+        switch s {
+        case #selector(NSResponder.insertNewline(_:)): step(NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false)
+        case #selector(NSResponder.cancelOperation(_:)): close()
+        default: return false
+        }
+        return true
+    }
+}
+
+/// Something went wrong and was worked around.
+final class Notice: NSView {
+    private let text = NSTextField(wrappingLabelWithString: ""), close = NSButton()
+    private var none: NSLayoutConstraint!
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.25).cgColor
+        text.font = .systemFont(ofSize: 11)
+        text.maximumNumberOfLines = 9
+        text.isSelectable = false
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss")
+        close.isBordered = false
+        close.symbolConfiguration = .init(pointSize: 9, weight: .bold)
+        close.target = self
+        close.action = #selector(dismiss)
+        for v in [text, close] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        none = heightAnchor.constraint(equalToConstant: 0)
+        let bottom = text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        bottom.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            none, bottom, text.topAnchor.constraint(equalTo: topAnchor, constant: 8), text.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10), text.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -4),
+            close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8), close.topAnchor.constraint(equalTo: topAnchor, constant: 8), close.widthAnchor.constraint(equalToConstant: 14),
+        ])
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ problems: [String]) {
+        let t = problems.joined(separator: "\n\n")
+        guard text.stringValue != t else { return }
+        text.stringValue = t
+        toolTip = t
+        isHidden = t.isEmpty
+        none.isActive = t.isEmpty
+    }
+
+    @objc private func dismiss() { Service.change(["dismiss"]) }
+}

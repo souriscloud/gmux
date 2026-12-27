@@ -46,7 +46,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
     private let table = NSTableView(), scroll = Swipe(), wash = CAGradientLayer()
     private let icon = NSButton(), name = NSTextField(labelWithString: ""), plus = NSButton()
     let spaces: SpaceBar
-    private let elsewhere = Elsewhere()
+    private let elsewhere = Elsewhere(), notice = Notice()
 
     init(_ c: Controller) {
         self.c = c
@@ -93,7 +93,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
             b.target = self
             b.contentTintColor = .secondaryLabelColor
         }
-        for v in [icon, name, plus, scroll, elsewhere, spaces] as [NSView] {
+        for v in [icon, name, plus, scroll, notice, elsewhere, spaces] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -106,7 +106,8 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
             plus.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), plus.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
             plus.widthAnchor.constraint(equalToConstant: 22), plus.heightAnchor.constraint(equalToConstant: 22),
             scroll.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 8), scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor), scroll.bottomAnchor.constraint(equalTo: elsewhere.topAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor), scroll.bottomAnchor.constraint(equalTo: notice.topAnchor),
+            notice.leadingAnchor.constraint(equalTo: elsewhere.leadingAnchor), notice.trailingAnchor.constraint(equalTo: elsewhere.trailingAnchor), notice.bottomAnchor.constraint(equalTo: elsewhere.topAnchor, constant: -4),
             elsewhere.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), elsewhere.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             elsewhere.bottomAnchor.constraint(equalTo: spaces.topAnchor),
             spaces.leadingAnchor.constraint(equalTo: leadingAnchor), spaces.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -132,6 +133,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
         icon.image = Icon.image(s.icon, 16, c.tint)
         // The space's colour washes over the glass.
         wash.isHidden = !c.world.layout.on("wash")
+        notice.set(c.world.problems ?? [])
         elsewhere.set(c.world.layout.on("elsewhere") ? c.waiting(here: false).compactMap { s in c.world.layout.space(of: c.world.layout.tab(with: s.id)?.id).map { (s, $0) } } : [])
         wash.colors = [c.tint.withAlphaComponent(0.34).cgColor, c.tint.withAlphaComponent(0.10).cgColor]
         if s.id != space {
@@ -476,7 +478,7 @@ final class SideCell: NSTableCellView {
             needsLayout = true
         }
         close.toolTip = r.kind == .group ? "End the group's sessions" : r.kind == .split ? "End all \(live.count) sessions" : "End session"
-        toolTip = one.map { r.kind == .tab || r.kind == .pane ? "\($0.name)\n\($0.detail)\n\($0.folder)\n\($0.doing.words)" + ($0.context.map { ", context \($0)% full" } ?? "") : nil } ?? nil
+        toolTip = one.map { r.kind == .tab || r.kind == .pane ? "\($0.name)\n\($0.detail)\n\($0.folder)\n\($0.doing.words)" + ($0.context.map { ", context \($0)% full" } ?? "") + ($0.git.isEmpty ? "" : "\n" + $0.git) : nil } ?? nil
         setAccessibilityLabel([title, sub, look.doing == .idle ? "" : look.doing.words].filter { !$0.isEmpty }.joined(separator: ", "))
         if row != r {
             row = r

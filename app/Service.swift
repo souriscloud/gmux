@@ -22,6 +22,10 @@ struct Session: Decodable, Equatable {
     let model: String?
     let context: Int?
     let limits: [Limit]?
+    let branch: String?
+    let changes: Int?
+    /// Comes back in its conversation; missing from services that cannot do that.
+    let resumes: Bool?
     let agent: String?
     let running: String?
 
@@ -76,7 +80,7 @@ final class Service {
             while let self {
                 Service.running.withLock { while Service.stopped { Service.running.wait() } }
                 // Also starts the service if it is not running.
-                Service.run(["ls"])
+                Service.run(["ls"], env: Service.terminal)
                 self.follow()
                 DispatchQueue.main.async { self.onWorld(World()) }
                 Thread.sleep(forTimeInterval: 0.5)
@@ -163,15 +167,19 @@ final class Service {
         return (p.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Starts a login shell in the folder, running the agent in it.
-    static func new(in folder: String, agent: Agent, size: String?, place: [String: Any]) -> (code: Int32, out: String) {
-        let resources = Bundle.main.resourcePath!
-        start()
-        let place = String(decoding: try! JSONSerialization.data(withJSONObject: place), as: UTF8.self)
-        return run(["new", "-C", folder, "--place", place, "--agent", agent.rawValue] + (size.map { ["--size", $0] } ?? []), env: [
+    static var terminal: [String: String] {
+        let resources = Bundle.main.resourcePath ?? ""
+        return [
             "TERM": "xterm-ghostty", "TERMINFO": resources + "/terminfo", "COLORTERM": "truecolor",
             "TERM_PROGRAM": "ghostty", "TERM_PROGRAM_VERSION": "1.4.0", "GHOSTTY_RESOURCES_DIR": resources + "/ghostty",
             "LANG": ProcessInfo.processInfo.environment["LANG"] ?? "en_US.UTF-8",
-        ])
+        ]
+    }
+
+    /// Starts a login shell in the folder, running the agent in it.
+    static func new(in folder: String, agent: Agent, size: String?, place: [String: Any]) -> (code: Int32, out: String) {
+        start()
+        let place = String(decoding: try! JSONSerialization.data(withJSONObject: place), as: UTF8.self)
+        return run(["new", "-C", folder, "--place", place, "--agent", agent.rawValue] + (size.map { ["--size", $0] } ?? []), env: terminal)
     }
 }

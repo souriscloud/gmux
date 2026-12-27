@@ -35,13 +35,21 @@ extension Controller {
     }
 
     private func going() -> [Command] {
-        [Command("bell.badge", "Next Waiting Here", "⇧⌘U", also: "attention approval jump") { self.nextHere() },
-         Command("bell.and.waves.left.and.right", "Next Waiting in Another Space", "⌥⌘U", also: "attention approval jump elsewhere") { self.nextElsewhere() }]
+        let cut = world.sessions.filter { $0.message == Session.interrupted && $0.kind != .shell }
+        return [Command("bell.badge", "Next Waiting Here", "⇧⌘U", also: "attention approval jump") { self.nextHere() },
+         Command("bell.and.waves.left.and.right", "Next Waiting in Another Space", "⌥⌘U", also: "attention approval jump elsewhere") { self.nextElsewhere() },
+         Command("rectangle.on.rectangle", "Answer the Next One Here", "⌥⌘⏎", also: "approval question peek small window") { self.answerNext() },
+         Command("magnifyingglass", "Find in This Terminal…", "⌘F", also: "search text") { self.find() }]
+            + (cut.isEmpty ? [] : [Command("play.circle", cut.count == 1 ? "Continue Interrupted Work in “\(cut[0].name)”" : "Continue Interrupted Work in \(cut.count) Sessions", also: "resume restart carry on") { self.carryOn(cut) }])
     }
 
     // MARK: settings
 
     static let features: [(String, String, String)] = [
+        ("resume", "Reopen sessions after a restart", "agents in their conversations, shells in their folders"),
+        ("carry_on", "Continue interrupted work by itself", "tells agents that were cut off by a restart to go on"),
+        ("notify", "Notifications", "while gmux is not in front"),
+        ("git", "Branch and changed files", "in the title and in splits"),
         ("finished", "Finished work calls for you", "off: only approvals, questions and errors do"),
         ("elsewhere", "Banner for other spaces", "over the space icons"),
         ("animation", "Animations", "spinners, pulses and slides"),
@@ -104,6 +112,7 @@ extension Controller {
             Command("rectangle.split.2x1", "Split With…", also: "claude codex cursor antigravity agent session join", page: splitPage(id)),
             Command("pencil", "Rename Session…", page: renameSession(id)),
         ]
+        if !s.git.isEmpty { c.append(Command("plus.forwardslash.minus", "Show Changes on \(s.git)", also: "git diff status branch") { self.showChanges(s) }) }
         if t.isSplit {
             c += [
                 Command("arrow.up.left.and.arrow.down.right", stage.zoomed ? "Show the Whole Split" : "Zoom This Part", "⇧⌘⏎", also: "full maximize") { self.zoom() },

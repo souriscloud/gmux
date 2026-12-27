@@ -128,9 +128,37 @@ extension Controller {
                 guard part.count == 2 else { return names.map { x in Entry(x.kind.badge(20), "Tell \(x.name) …", x.detail, .fill("tell \(x.name) ")) } }
                 return names.map { x in Entry(x.kind.badge(20), "Tell \(x.name): \(part[1])", x.doing.blocked ? x.doing.words + ", so not now" : "", .run { Service.change(["send", String(x.id), part[1]]) }) }
             },
+            Verb(names: ["find", "search"], usage: "find [text]", help: "look for text in every session") { self.finding($0) },
             Verb(names: ["set", "option"], usage: "set [feature]", help: "switch features on and off") { Entry.filter($0, self.options()) },
         ]
         return all
+    }
+
+    /// Asked in the background; the list fills when the answer is there.
+    private func finding(_ q: String) -> [Entry] {
+        guard !q.isEmpty else { return [] }
+        if found.text != q {
+            found = (q, nil)
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) {
+                guard DispatchQueue.main.sync(execute: { self.found.text == q }) else { return }
+                let r = Service.run(["find", q])
+                let lines = r.code == 0 ? r.out.split(separator: "\n").compactMap { l -> (Int, String)? in
+                    let p = l.split(separator: "\t", maxSplits: 1).map(String.init)
+                    return p.count == 2 ? Int(p[0]).map { ($0, p[1]) } : nil
+                } : []
+                DispatchQueue.main.async {
+                    guard self.found.text == q else { return }
+                    self.found.lines = lines
+                    self.palette.reload()
+                }
+            }
+        }
+        guard let lines = found.lines else { return [Entry(icon("magnifyingglass"), "Looking for “\(q)”…", .fill("find " + q))] }
+        if lines.isEmpty { return [Entry(icon("magnifyingglass"), "“\(q)” is in no session", .fill("find " + q))] }
+        return lines.compactMap { id, line in session(id).map { s in Entry(s.kind.badge(20), line, s.name, .run {
+            self.select(session: id)
+            self.stage.find(q)
+        }) } }
     }
 
     private func paint(_ q: String, _ what: String, _ done: @escaping (String) -> Void) -> [Entry] { colours("", "", none: what == "Tab", done).entries(q) }
