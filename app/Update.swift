@@ -173,15 +173,22 @@ final class Updater {
             if !background { tell("gmux could not be updated", "Nothing was changed. It will be tried again later.") }
             return onReady()
         }
+        if Updater.open(Bundle.main.bundleURL, arguments: background ? ["-n", "-g"] : ["-n"], background: background) { NSApp.terminate(nil) }
+    }
+
+    /// Opens an app as soon as this one is gone, and runs `then`.
+    @discardableResult
+    static func open(_ app: URL, arguments: [String], background: Bool = false, then: String = ":", disk: String = "") -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        var open = ["-n"]
-        if background { open.append("-g") }
-        for (k, v) in Updater.environment where k.hasPrefix("GMUX_") && k != "GMUX_SESSION" { open += ["--env", k + "=" + v] }
-        open.append(Bundle.main.bundlePath)
+        var open = arguments
+        for (k, v) in environment where k.hasPrefix("GMUX_") && k != "GMUX_SESSION" { open += ["--env", k + "=" + v] }
+        open.append(app.path)
         if background { open += ["--args", "--background"] }
-        p.arguments = ["-c", "while kill -0 $0 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$@\"", String(getpid())] + open
-        if (try? p.run()) != nil { NSApp.terminate(nil) }
+        p.arguments = ["-c", "while kill -0 $0 2>/dev/null; do sleep 0.1; done; /usr/bin/open \"$@\"; " + then, String(getpid())] + open
+        p.environment = environment.merging(["DISK": disk]) { $1 }
+        p.currentDirectoryURL = URL(fileURLWithPath: "/")
+        return (try? p.run()) != nil
     }
 }
 

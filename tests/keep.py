@@ -220,7 +220,9 @@ def deaf():
 def folder():
     new("tick", "-c", TICK)
     p, old = ls()["tick"]["pid"], pid()
-    shutil.rmtree(DIR)
+    # In one step: the service puts things back at once.
+    os.rename(DIR, DIR + "-gone")
+    shutil.rmtree(DIR + "-gone")
     wait(lambda: os.path.exists(DIR + "/s.keep.sock") and os.path.exists(SOCK), "no way in")
     old = pid()
     kill(old)

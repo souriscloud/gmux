@@ -94,7 +94,8 @@ def killed_at_start():
         p.kill()
         p.wait()
         assert len(json.load(open(file))) == 12, f"forgotten after {ms} ms"
-    assert len(ls()) == 12
+    names = sorted(x["name"] for x in json.loads(gmux("ls", "--json")))
+    assert names == sorted(f"s{i}" for i in range(12)), names
 
 
 def not_there():

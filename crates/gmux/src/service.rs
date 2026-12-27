@@ -1272,7 +1272,7 @@ impl Session {
         let size = *self.size.guard();
         // The old one is gone, and its number with it.
         self.pid.store(0, Relaxed);
-        let (pty, pid) = spawn(command, cwd, &self.env, self.id, size)?;
+        let (pty, pid) = spawn(command, cwd, &self.env, self.id, size, self.held())?;
         let mut s = self.screen.guard();
         // The same number stands for the new one from here on, for everyone.
         if unsafe { libc::dup2(pty.as_raw_fd(), self.pty.as_raw_fd()) } < 0 {
@@ -1659,19 +1659,20 @@ fn terminal(size: Size, pty: RawFd, flags: &Arc<Flags>, begin: &[u8]) -> Termina
 }
 
 /// The program in a new terminal, started and also held by the keeper.
-fn spawn(command: &[String], cwd: &str, env: &BTreeMap<String, String>, id: u32, size: Size) -> Result<(File, i32), String> {
+fn spawn(command: &[String], cwd: &str, env: &BTreeMap<String, String>, id: u32, size: Size, note: String) -> Result<(File, i32), String> {
     if !PathBuf::from(cwd).is_dir() {
         return Err(format!("the folder {cwd} is not there"));
     }
     let (pty, tty) = open_pty(size).map_err(|e| format!("cannot open a terminal: {e}"))?;
     pipe::never_block(pty.as_raw_fd());
     let link = keep::link(give)?;
-    let pid = keep::spawn(&link, id, command, cwd, env, &pty, tty)?;
+    let pid = keep::spawn(&link, id, command, cwd, env, note, &pty, tty)?;
     Ok((pty, pid))
 }
 
 fn create(new: New) -> Result<u32, String> {
     let New { id, name, command, cwd, mut env, size, place, hold, plain, conversation, options, was, problem } = new;
+    let fresh = id.is_none();
     env.extend(state().layout.target(&place)?.env.clone());
     let id = id.unwrap_or_else(|| {
         let mut st = state();
@@ -1685,14 +1686,15 @@ fn create(new: New) -> Result<u32, String> {
     }
     // Put together here, or nothing but the agent.
     let alone = hold || was.is_some() || command[0].rsplit('/').next() == Some("claude");
-    let (pty, pid) = spawn(&command, &cwd, &env, id, size)?;
-    let flags = Arc::new(Flags::default());
-    let vt = terminal(size, pty.as_raw_fd(), &flags, &[]);
+    let start = cwd.clone();
     let cwd = problem.as_ref().map_or(cwd, |(_, s)| s.cwd.clone());
     let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| folder_name(&cwd));
-    let program = if problem.is_none() && !plain && command.iter().skip(1).any(|a| a == "-c") && !(command[0] == "/bin/sh" && command.last().is_some_and(|l| l == "-l")) { command.last().and_then(|l| l.split(' ').next()).unwrap_or("").into() } else { String::new() };
+    let program = if problem.is_none() && (!plain || fresh) && command.iter().skip(1).any(|a| a == "-c") && !(command[0] == "/bin/sh" && command.last().is_some_and(|l| l == "-l")) { command.last().and_then(|l| l.split(' ').next()).unwrap_or("").into() } else { String::new() };
     let started = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let h = Held { name, cwd, program, env, size, started, conversation: (conversation, PathBuf::new()), plain, kept, problem, was, hold, options, alone, first: true, ..Default::default() };
+    let (pty, pid) = spawn(&command, &start, &h.env, id, size, serde_json::to_string(&h).unwrap_or_default())?;
+    let flags = Arc::new(Flags::default());
+    let vt = terminal(size, pty.as_raw_fd(), &flags, &[]);
     let s = session(id, h, pty, pid, flags, vt, false);
     enter(s, &place, false)?;
     Ok(id)

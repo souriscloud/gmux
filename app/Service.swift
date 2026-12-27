@@ -111,6 +111,24 @@ final class Service {
         DispatchQueue.global().async { run(["stop"]) }
     }
 
+    /// Stops it for good. Watching may just have been starting another, so it
+    /// looks again before it says yes.
+    static func quit(_ done: @escaping (_ ok: Bool) -> Void) {
+        running.withLock { stopped = true }
+        DispatchQueue.global().async {
+            var gone = false
+            for _ in 0..<4 where !gone {
+                run(["stop"])
+                Thread.sleep(forTimeInterval: 0.15)
+                gone = status() == nil
+            }
+            DispatchQueue.main.async { [gone] in
+                if !gone { start() }
+                done(gone)
+            }
+        }
+    }
+
     /// Another one in its place; `gentle` only if every program goes on.
     static func restart(gentle: Bool, _ done: @escaping (_ failed: String?) -> Void) {
         DispatchQueue.global().async {

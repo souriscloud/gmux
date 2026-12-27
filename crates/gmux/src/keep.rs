@@ -29,8 +29,17 @@ enum Ask {
     Hello { version: String, exe: PathBuf },
     /// One session with its terminal, its note and its picture.
     Take { id: u32 },
-    /// Takes the place of what the session had before.
-    Spawn { id: u32, command: Vec<String>, cwd: String, env: BTreeMap<String, String> },
+    /// Takes the place of what the session had before. The note comes along, or
+    /// a service that ends right now would leave a program nobody knows about.
+    Spawn {
+        id: u32,
+        command: Vec<String>,
+        cwd: String,
+        env: BTreeMap<String, String>,
+        /// Since 0.8.2.
+        #[serde(default)]
+        note: String,
+    },
     /// Started by a keeper that is gone.
     Adopt { id: u32, pid: i32 },
     /// What a later service needs to know, and what is on the screen.
@@ -476,12 +485,12 @@ impl Keeper {
                 }
                 None => told.error = Some("no such session".into()),
             },
-            Ask::Spawn { id, command, cwd, env } => match (c.inbox.files.pop_front(), c.inbox.files.pop_front()) {
+            Ask::Spawn { id, command, cwd, env, note } => match (c.inbox.files.pop_front(), c.inbox.files.pop_front()) {
                 (Some(pty), Some(tty)) => match program(id, &command, &cwd, &env, tty) {
                     Ok(pid) => {
                         told.pid = pid;
                         self.children.push(pid);
-                        self.kept.insert(id, Kept { pid, pty, note: String::new(), picture: Vec::new(), end: None });
+                        self.kept.insert(id, Kept { pid, pty, note, picture: Vec::new(), end: None });
                     }
                     Err(e) => told.error = Some(e),
                 },
@@ -780,9 +789,9 @@ pub fn link(new: impl Fn(&Link)) -> Result<Arc<Link>, String> {
 }
 
 /// Starts a program on a new terminal.
-pub fn spawn(link: &Link, id: u32, command: &[String], cwd: &str, env: &BTreeMap<String, String>, pty: &File, tty: OwnedFd) -> Result<i32, String> {
+pub fn spawn(link: &Link, id: u32, command: &[String], cwd: &str, env: &BTreeMap<String, String>, note: String, pty: &File, tty: OwnedFd) -> Result<i32, String> {
     let own = pty.try_clone().map_err(|e| e.to_string())?;
-    let ask = Ask::Spawn { id, command: command.into(), cwd: cwd.into(), env: env.clone() };
+    let ask = Ask::Spawn { id, command: command.into(), cwd: cwd.into(), env: env.clone(), note };
     Ok(link.call(ask, Vec::new(), vec![own.into(), tty])?.0.pid)
 }
 

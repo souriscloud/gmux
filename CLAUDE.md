@@ -38,6 +38,8 @@ tests/all.sh                    # everything, 3 to 4 minutes; do this before a r
 tests/e2e.py check|restart|refresh|stress|measure     # one part of it
 tests/careful.py [names]         # what went wrong once: lost keys, sessions, crashes
 tests/keep.py [names]            # programs outlive a crash and an update of the service
+tests/quit.sh gmux.app          # quitting completely leaves nothing, and all comes back
+tests/install.sh gmux.app       # the disk image: installs, updates, ejects itself
 tests/walk.sh gmux.app          # the app walks through its features by itself
 ```
 
@@ -76,7 +78,8 @@ another service to take over.
 | `app/Palette.swift`, `Commands.swift`, `Typed.swift` | ⌘K: panel, commands, written commands |
 | `app/Peek.swift`, `Style.swift`, `MenuBar.swift` | small window and notifications, name and colour, menu bar |
 | `app/Service.swift`, `Model.swift` | the app's side of the service |
-| `app/Update.swift` | the app replaces itself |
+| `app/Update.swift`, `Install.swift` | the app replaces itself; installs itself from the disk image |
+| `scripts/dmg.sh`, `dmg-art.swift` | the disk image and its picture |
 | `app/SelfTest.swift` | `GMUX_TEST` modes |
 
 Logic belongs in Rust; the app shows and asks. Whatever can be done with the

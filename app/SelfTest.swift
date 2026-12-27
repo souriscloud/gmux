@@ -403,6 +403,20 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
     }
 
     /// Lets the updater do its work, and says who runs.
+    /// Quits for good the way a person does; tests/quit.sh looks at what is left.
+    func tryQuit() {
+        palette.open(commandPage(), over: window)
+        palette.type("quit completely")
+        palette.press()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+            func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+            let views = window.attachedSheet?.contentView.map(all) ?? []
+            for t in views.compactMap({ ($0 as? NSTextField)?.stringValue }) where !t.isEmpty { print("asks:", t) }
+            fflush(stdout)
+            views.compactMap { $0 as? NSButton }.first { $0.title == "Quit" }?.performClick(nil)
+        }
+    }
+
     func tryUpdate() {
         guard Controller.test == "update" else { return }
         window.orderOut(nil)
@@ -486,7 +500,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
     }
 
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

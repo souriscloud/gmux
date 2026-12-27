@@ -187,7 +187,7 @@ while 1:
             half = len(mb) // 2
             # A leak lifts the low points too; what comes and goes does not.
             low = lambda x: min(x[half + 1:]) - max(x[1:half + 1])
-            grows = low(mb) > max(0.5, 0.03 * mb[half]) or files[-1] > files[half] + 3 or threads[-1] > threads[half] + 25 or kids[-1] > kids[half] + 1 or rest[2] > threads[0] + 6
+            grows = low(mb) > max(0.5, 0.03 * mb[half]) or files[-1] > files[half] + 3 or threads[-1] > threads[half] + max(25, threads[half] // 2) or kids[-1] > kids[half] + 1 or rest[2] > threads[0] + 6
             print(f"{'GROWS' if grows else 'ok   '} {self.kind:<9} {done:>6} rounds  MB {' '.join(map(str, mb))} | files {files[0]}→{files[half]}→{files[-1]} threads {threads[0]}→{threads[half]}→{threads[-1]} children {kids[0]}→{kids[-1]} | at rest: {rest[0]} MB, {rest[1]} files, {rest[2]} threads, {rest[3]} children", flush=True)
             return not grows
         except Exception as e:

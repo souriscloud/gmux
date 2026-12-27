@@ -120,6 +120,8 @@ extension Controller {
             updater.ready.map { Command("arrow.down.circle.fill", "Restart gmux to Update to \($0.version)", also: "upgrade install") { self.updateNow() } } ?? Command("arrow.down.circle", "Check for Updates…", also: "version upgrade") { self.checkForUpdates() },
             Command("questionmark.circle", "Commands You Can Write", also: "help verbs", page: Page("Commands") { self.help($0) }),
             Command("xmark.circle.fill", "End All Sessions…", "⌥⌘W", also: "quit kill stop close everything") { self.end(self.world.sessions.map(\.id)) },
+            Command("power", "Quit gmux Completely…", "⌥⌘Q", also: "exit stop service everything full") { self.quitCompletely() },
+            Command("moon", "Quit gmux, Keep Sessions Running", also: "exit background") { self.reallyQuit() },
         ]
         return c
     }

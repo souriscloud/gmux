@@ -78,6 +78,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         _ = add("About gmux", #selector(Controller.about), c)
         m.addItem(.separator())
         _ = add("Quit gmux, Keep Sessions Running", #selector(quit))
+        _ = add("Quit gmux Completely…", #selector(Controller.quitCompletely), c)
     }
 
     @objc private func open(_ i: NSMenuItem) { controller?.present(i.tag) }

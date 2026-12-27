@@ -13,6 +13,9 @@ Each visible terminal is a Ghostty surface running `gmux attach`. The service
 follows all output with libghostty-vt, and on attach replays the screen,
 scrollback and modes into the new window.
 
+To install it, open `gmux.dmg` from the newest release and drag gmux into
+Applications, or open it right there and it offers to do that itself.
+
 ```sh
 scripts/app.sh                 # build/gmux.app (needs Xcode's Metal toolchain)
 tests/all.sh                   # every test, then measurements
@@ -40,7 +43,8 @@ folder and a profile: variables such as `CLAUDE_CONFIG_DIR` for its sessions.
 | ⌘F, ⌘G, ⇧⌘G | find in this terminal; `find text` in ⌘K looks in all |
 | ⌘R, ⇧⌘R | name and colour: session, split, group, space (Tab goes from one to the next, ↑↓ colour) |
 | ⌘, | features on and off |
-| ⌘Q, ⌥⌘Q | close to the menu bar, quit; sessions run on |
+| ⌘Q | close to the menu bar; sessions run on |
+| ⌥⌘Q | quit completely: programs, background service and app. Opened again, agents and shells come back |
 
 Agents report what they do through OSC 7501, which the service answers and
 follows: working, finished, failed, or waiting for approval, an answer or a

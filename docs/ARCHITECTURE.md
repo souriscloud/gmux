@@ -94,6 +94,9 @@ A keeper lives on through updates while it holds something, so old keepers meet 
 services and the other way round. `Held` and the messages only ever gain fields. A
 picture is given out once, so one that brings the service down does so once.
 
+The first note travels with the request to start the program, so there is no moment
+in which the keeper holds a program without knowing whose it is.
+
 ## State of a session
 
 From the best source there is: OSC 7501 from the program itself; else OSC 9;4
@@ -159,6 +162,8 @@ notifications stand still until it is answered. Use `tell`.
 
 ## Learned the hard way
 
+- Any Finder mark on the app, such as a hidden extension set by a disk image tool,
+  fails the strict signature check, and the app would never update itself.
 - `panic = "abort"`: also `eprintln!` panics when stderr is closed.
 - macOS waits on a local socket in spite of `MSG_DONTWAIT`; the socket itself has
   to be non-blocking.

@@ -534,6 +534,34 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_: Notification) { updater.install() }
     func reallyQuit() { NSApp.terminate(nil) }
 
+    /// The programs, the service and its keeper, and the app: nothing stays.
+    /// What was open is noted, so it comes back when gmux is opened again.
+    @objc func quitCompletely() {
+        let go = { [self] in
+            let shown = window.isVisible
+            window.orderOut(nil)
+            Service.quit { [self] ok in
+                if ok { return reallyQuit() }
+                if shown { window.makeKeyAndOrderFront(nil) }
+                tell("gmux could not quit", "The background service does not stop. Your sessions may still be running.")
+            }
+        }
+        let live = world.sessions, busy = live.filter(\.busy)
+        if busy.isEmpty || !world.layout.on("confirm") { return go() }
+        let back = world.layout.on("resume"), lost = back ? busy.filter { !($0.resumes ?? false) } : busy
+        func names(_ a: [Session]) -> String { a.prefix(12).map { "• \($0.name) — \($0.label)" + ($0.doing == .working ? ", working right now" : "") }.joined(separator: "\n") + (a.count > 12 ? "\n…and \(a.count - 12) more" : "") }
+        let a = NSAlert()
+        a.messageText = "Quit gmux and stop everything?"
+        a.informativeText = "These programs are stopped:\n\n" + names(busy) + "\n\n"
+            + (!back ? "They do not come back, as reopening sessions is switched off." : "When you open gmux again, agents go on in their conversations and shells in their folders."
+                + (lost.isEmpty ? "" : " Not started again: " + lost.prefix(12).map(\.name).joined(separator: ", ") + (lost.count > 12 ? " and more" : "") + "."))
+        a.addButton(withTitle: "Quit").hasDestructiveAction = true
+        a.addButton(withTitle: "Cancel")
+        if window.isVisible, !window.isMiniaturized { return a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { go() } } }
+        NSApp.activate()
+        if a.runModal() == .alertFirstButtonReturn { go() }
+    }
+
     func windowDidBecomeKey(_: Notification) { keyChanged(true) }
     func windowDidResignKey(_: Notification) { keyChanged(false) }
     private func keyChanged(_ on: Bool) {
@@ -578,7 +606,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         add("gmux", [
             item("About gmux", #selector(about), ""), item("Check for Updates…", #selector(checkForUpdates), ""), .separator(),
             item("Command Palette…", #selector(commands), "k"), item("Settings…", #selector(settings), ","), .separator(), item("Hide gmux", #selector(NSApplication.hide), "h"),
-            item("Close to Menu Bar", #selector(closeToMenuBar), "q"), item("Quit gmux, Keep Sessions Running", #selector(NSApplication.terminate), "q", [.command, .option]),
+            item("Close to Menu Bar", #selector(closeToMenuBar), "q"), item("Quit gmux, Keep Sessions Running", #selector(NSApplication.terminate), ""), item("Quit gmux Completely…", #selector(quitCompletely), "q", [.command, .option]),
         ])
         add("Session", [
             item("New Session…", #selector(newSession), "t"), item("Split Right", #selector(splitRight), "d"), item("Split Down", #selector(splitDown), "d", [.command, .shift]), .separator(),
@@ -617,5 +645,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 let controller = Controller()
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
+if Install.needed {
+    app.finishLaunching()
+    Install.offer()
+}
 app.delegate = controller
 app.run()

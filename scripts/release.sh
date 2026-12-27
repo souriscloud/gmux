@@ -30,6 +30,12 @@ spctl --assess --type execute "$OUT/gmux.app"
 # Again, now with the ticket in it.
 rm "$OUT/gmux.zip"
 ditto -c -k --keepParent "$OUT/gmux.app" "$OUT/gmux.zip"
+scripts/dmg.sh "$OUT/gmux.app" "$OUT/gmux.dmg"
+xcrun notarytool submit "$OUT/gmux.dmg" --keychain-profile "$NOTARYTOOL_PROFILE" --wait | tee "$OUT/notary-dmg.txt"
+grep -q "status: Accepted" "$OUT/notary-dmg.txt"
+xcrun stapler staple -q "$OUT/gmux.dmg"
+spctl --assess --type open --context context:primary-signature "$OUT/gmux.dmg"
 rm -r "$OUT/gmux.app"        # or Spotlight finds two
 [ "$1" = --dry ] && { echo "ready: $OUT"; exit; }
-gh release create "v$V" "$OUT/gmux.zip" -R $REPO --target "$(git rev-parse HEAD)" --title "gmux $V" --generate-notes
+# People take the disk image; installed copies update from the zip.
+gh release create "v$V" "$OUT/gmux.dmg" "$OUT/gmux.zip" -R $REPO --target "$(git rev-parse HEAD)" --title "gmux $V" --generate-notes
