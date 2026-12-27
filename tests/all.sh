@@ -1,0 +1,30 @@
+#!/bin/bash
+# Everything before a release. What does not disturb each other runs side by
+# side, timing runs alone. With a path, that app is tested instead of a new one.
+cd "$(dirname "$0")/.." || exit 1
+L=$(mktemp -d /tmp/gmux-all.XXXX); BAD=0
+reports() { ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -c gmux; }
+WAS=$(reports); APP=${1:-$L/gmux.app}
+[ -n "$1" ] || scripts/app.sh "$APP" >"$L/build" 2>&1 || { cat "$L/build"; exit 1; }
+cargo build -q --release || exit 1
+
+run() { local n=$1; shift; { "$@" >"$L/$n" 2>&1; echo $? >"$L/$n.code"; } & }
+show() { for n in "$@"; do
+  if [ "$(cat "$L/$n.code")" = 0 ]; then echo "ok   $n: $(tail -1 "$L/$n" | cut -c1-110)"; else echo "BAD  $n"; tail -15 "$L/$n"; BAD=1; fi
+done; }
+
+run unit cargo test -q; run walk bash tests/walk.sh "$APP"
+for t in check restart refresh stress; do run $t python3 tests/e2e.py $t; done
+run careful python3 tests/careful.py
+wait; show unit walk check restart refresh stress careful
+export ROUNDS=${ROUNDS:-6} SECS=${SECS:-4}
+run stall python3 tests/stall.py; run soak python3 tests/soak.py
+wait; show stall soak
+run soak-app python3 tests/soak-app.py "$APP" tabs palette output world
+wait; show soak-app
+run measure python3 tests/e2e.py measure
+wait; show measure; cat "$L/measure"
+[ "$(reports)" = "$WAS" ] || { echo "BAD  a new crash report in ~/Library/Logs/DiagnosticReports"; BAD=1; }
+pgrep -lf "release/gmux serve|gmux-(walk|soak|e2e|all)" && { echo "BAD  left running"; BAD=1; }
+[ $BAD = 0 ] && { rm -r "$L"; echo "all good"; } || echo "see $L"
+exit $BAD

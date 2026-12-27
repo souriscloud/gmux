@@ -1,0 +1,129 @@
+# How gmux works
+
+```
+gmux.app (Swift)                               gmux serve (Rust)
+  window ── Ghostty surface ── gmux attach ──┐
+  window ── Ghostty surface ── gmux attach ──┤ socket  ── session: pty + libghostty-vt
+  sidebar, header, ⌘K ── "watch" ────────────┤         ── session: pty + libghostty-vt
+  changes ── gmux <command> ─────────────────┘         ── layout, limits, problems
+```
+
+## Socket
+
+`~/.gmux/gmux.sock`, folder 0700, socket 0600, and the other side must be the same
+user. A frame is kind (u8), length (u32, little endian), body. Requests and lists
+are JSON, terminal bytes are raw. See `proto.rs`. Any program of the same user can
+control sessions; that is the boundary, as for any terminal.
+
+## Service
+
+One thread per session reads its terminal (`pump`): the window gets the bytes
+first, then the emulator, then the state is looked at. Others block on their
+descriptors, so an idle service uses no CPU.
+
+**Locks.** Held for a moment and never while waiting for someone else.
+- `screen` is the emulator and the window. Lists do not take it, they read `face`.
+- Order where two are needed: `screen`, `renewal`, `status`. Under the global
+  `state()` only a session's `name` may be taken, and never the other way round.
+- Output to a window goes through `pipe::Window`: written at once if there is
+  room, else queued, at most about 1 MB; then only that session's program waits. A
+  window that takes nothing for a minute is given up, and the app opens it again.
+- Lists go through `pipe::Watcher`: only the newest counts.
+- Terminals never block; `pipe::put` types at the pace the program reads.
+
+**Files** next to the socket: `gmux.layout.json` with a last good `backup`,
+`gmux.sessions.json` (what to open again) with a `backup` from the last start,
+`recent` (folders),
+`claude-settings.json` (the status line for sessions started here). Written
+to a new file, flushed and renamed. A damaged one becomes `*.damaged-<time>`.
+While sessions are being opened again nothing is written, so a service killed at
+that moment forgets none. One that could not be opened stays on the list.
+
+**Permissions.** macOS asks in the name of the "responsible" program. The service
+declares itself responsible (`client::stand_alone`) and carries the identifier of
+the app, so what is granted to gmux holds for all sessions, with or without the
+app. macOS checks a running program against its file, so an update keeps the
+replaced app in `~/.gmux/replaced` as long as a service from it runs.
+
+**Links on huge screens.** Ghostty 1.4.0 ends the whole process ("increaseCapacity
+OutOfSpace") when a very large screen fills with wide characters inside a link.
+Above 30,000 cells `Links` turns the link sequence into an unknown one, in what
+the window gets too. Sizes are limited to 1000x500.
+
+**Programs get only their own terminal.** Everything above 2 is closed between
+fork and exec, as another thread may just be opening one.
+
+## State of a session
+
+From the best source there is: OSC 7501 from the program itself; else OSC 9;4
+progress, notifications, the bell, the title's spinner, and the shell's OSC 133
+marks. `status.rs` has the order and what clears what.
+
+## Opening again
+
+Agents come back with their own resume option in the same conversation, shells in
+their folder, other commands only as a note. The number of the conversation:
+
+- Claude: `~/.claude/sessions/<pid>.json`, for any process of the group in front.
+- Codex: the newest matching file in its sessions folder; one that another session
+  uses is not taken.
+- Cursor, Antigravity: see `agents.rs`.
+
+`CLAUDE_CONFIG_DIR` and the like are respected.
+
+## Silent Claude update (`fresh.rs`, `Session::renew`)
+
+The installed version is the target of `~/.local/bin/claude`, the running one is in
+the session file. If they differ and nothing can get lost, the picture is held
+(`flags.still`), SIGTERM ends Claude, the new one resumes, the window gets one new
+picture, and held keys follow in order. Three ways, by how it was started: the
+session's own program, a command given at the start, or typed into a shell.
+
+Facts found by trying, version 2.1.35x, undocumented and able to change:
+
+- The session file has `status` (`idle`, `busy`, `shell`), `version`, `startedAt`.
+- SIGTERM ends it cleanly within a second or so.
+- `--resume` restores conversation, model, name, permission mode (not bypass),
+  scheduled tasks and goal. It does not restore `--add-dir`, `--mcp-config`,
+  `--settings`, plugin folders, tool flags, background shells and monitors. So the
+  start options are given again, and sessions with the rest are left alone.
+- Transcript lines also list the tools there are. Only a `tool_use` in an
+  assistant's line is a use.
+
+What a shell does after Claude ends must not happen because of an update: `claude;
+deploy`, a script, or `X=1 claude`, whose variable would be lost. gmux knows how it
+started what it put together itself; for the rest it reads the line it was typed on
+(`fresh::typed_alone`), and anything unclear counts as no.
+
+Held keys are delivered only if the same conversation is back with a field to write
+in. Else they are named in the message, as a shell would run them. `gmux send` waits
+for the end of an update. A draft counts as gone only after a plain Return outside
+of a question (`Draft`).
+
+When in doubt a session is left alone, and `gmux refresh` says why.
+
+## App
+
+`Controller` holds what is shown; every change goes to the service and comes back
+as a new list, so there is one truth. `Stage` keeps a few terminals alive (most
+recent first, all but one of the hidden for three minutes) and frees the rest; the
+service replays them. A new terminal stays
+invisible until its picture is complete, which `gmux attach` says with the title
+`gmux:ready`. A terminal that goes by itself is opened again (`mend`) unless
+another window has it. A session is in one place at a time: while it is in the
+small window its tab has a gap, and choosing the tab brings it back.
+
+Never run a modal alert from a block of the main queue: the list, the menu bar and
+notifications stand still until it is answered. Use `tell`.
+
+## Learned the hard way
+
+- `panic = "abort"`: also `eprintln!` panics when stderr is closed.
+- macOS waits on a local socket in spite of `MSG_DONTWAIT`; the socket itself has
+  to be non-blocking.
+- The default limit is 256 open files. The service raises it for itself and gives
+  the programs the usual one.
+- `heap` and `leaks` stop the app while they look; with a big one for seconds.
+- A thread that never ends needs its own `autoreleasepool` per round.
+- What `applicationDidFinishLaunching` uses must exist before the window becomes
+  key, or it crashes at launch, but only outside of tests.

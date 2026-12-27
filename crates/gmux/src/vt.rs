@@ -333,6 +333,11 @@ impl Terminal {
         String::from_utf8_lossy(&self.format(FORMAT_PLAIN, false, false)).into_owned()
     }
 
+    /// The same with long lines in one piece.
+    pub fn lines(&self) -> String {
+        String::from_utf8_lossy(&self.format(FORMAT_PLAIN, true, false)).into_owned()
+    }
+
     fn duplicate(&self) -> Option<Terminal> {
         let (mut ptr, mut len, mut dec, mut raw) = (null_mut(), 0, null_mut(), null_mut());
         unsafe {

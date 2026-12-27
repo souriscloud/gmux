@@ -36,7 +36,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
             return i
         }
         let s = Service.status()
-        if let s {
+        if s?.hung ?? false {
+            _ = add("The service is not answering", nil)
+        } else if let s {
             let size = ByteCountFormatter.string(fromByteCount: s.bytes, countStyle: .memory)
             _ = add("Service running · \(s.sessions) session\(s.sessions == 1 ? "" : "s") · \(size)", nil)
         } else {
@@ -72,6 +74,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         }
         add("Open at Login", #selector(login)).state = SMAppService.mainApp.status == .enabled ? .on : .off
         if let v = c.updater.ready?.version { _ = add("Restart gmux to Update to \(v)", #selector(Controller.updateNow), c) } else { _ = add("Check for Updates… (\(Updater.version))", #selector(Controller.checkForUpdates), c) }
+        _ = add("About gmux", #selector(Controller.about), c)
         m.addItem(.separator())
         _ = add("Quit gmux, Keep Sessions Running", #selector(quit))
     }

@@ -4,9 +4,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use crate::service::Guard;
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -26,6 +29,9 @@ pub struct Meter {
     /// Percent.
     pub context: Option<u8>,
     pub limits: Vec<Limit>,
+    /// As they are now, to start it the same way again.
+    pub effort: String,
+    pub added: Vec<String>,
 }
 
 fn percent(v: &Value) -> Option<u8> {
@@ -50,7 +56,7 @@ pub fn claude(v: &Value) -> Meter {
         };
         Some(Limit { label, used: percent(&l["used_percentage"])?, resets: l["resets_at"].as_u64().unwrap_or(0) })
     });
-    Meter { model: v["model"]["display_name"].as_str().unwrap_or("").into(), context: percent(&v["context_window"]["used_percentage"]), limits: limits.collect() }
+    Meter { model: v["model"]["display_name"].as_str().unwrap_or("").into(), context: percent(&v["context_window"]["used_percentage"]), limits: limits.collect(), effort: v["effort"]["level"].as_str().unwrap_or("").into(), added: v["workspace"]["added_dirs"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect() }
 }
 
 /// The last count in the end of a Codex session file.
@@ -63,7 +69,7 @@ fn codex_tail(tail: &str) -> Option<Meter> {
         let l = &p["rate_limits"][k];
         Some(Limit { label: window(l["window_minutes"].as_u64()?), used: percent(&l["used_percent"])?, resets: l["resets_at"].as_u64().unwrap_or(0) })
     });
-    Some(Meter { model: String::new(), context, limits: limits.collect() })
+    Some(Meter { model: String::new(), context, limits: limits.collect(), ..Default::default() })
 }
 
 fn part(path: &Path, from: SeekFrom, len: u64) -> io::Result<String> {
@@ -94,6 +100,29 @@ pub fn codex_by_id(home: &Path, id: &str) -> Option<PathBuf> {
     codex_files(home).find(|f| codex_id(f).as_deref() == Some(id))
 }
 
+/// Whether the first line, which never changes, names this folder. Asked every
+/// few seconds for the same files, so the answer is kept.
+fn codex_here(f: &Path, here: &str) -> bool {
+    static KNOWN: Mutex<BTreeMap<(PathBuf, String), bool>> = Mutex::new(BTreeMap::new());
+    let key = (f.to_path_buf(), here.to_string());
+    if let Some(k) = KNOWN.guard().get(&key) {
+        return *k;
+    }
+    let mut head = Vec::new();
+    let _ = File::open(f).and_then(|f| BufReader::new(f.take(256 << 10)).read_until(b'\n', &mut head));
+    let head = String::from_utf8_lossy(&head);
+    // Helpers it starts itself have files too.
+    let yes = head.contains(here) && !head.contains("\"subagent\"");
+    if head.ends_with('\n') {
+        let mut k = KNOWN.guard();
+        if k.len() > 5000 {
+            k.clear();
+        }
+        k.insert(key, yes);
+    }
+    yes
+}
+
 /// The conversation a Codex started in this folder is in, if there is only
 /// one it can be. `others` are those of other sessions.
 pub fn codex_file(home: &Path, cwd: &str, started: SystemTime, others: &[String]) -> Option<(String, PathBuf)> {
@@ -105,10 +134,7 @@ pub fn codex_file(home: &Path, cwd: &str, started: SystemTime, others: &[String]
         if made < started {
             break;
         }
-        let head = part(&f, SeekFrom::Start(0), 256 << 10).unwrap_or_default();
-        let head = head.lines().next().unwrap_or("");
-        // Helpers it starts itself have files too.
-        if !head.contains(&here) || head.contains("\"subagent\"") {
+        if !codex_here(&f, &here) {
             continue;
         }
         let Some(id) = codex_id(&f).filter(|i| !others.contains(i)) else { continue };

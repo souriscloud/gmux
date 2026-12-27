@@ -15,8 +15,7 @@ scrollback and modes into the new window.
 
 ```sh
 scripts/app.sh                 # build/gmux.app (needs Xcode's Metal toolchain)
-cargo test                     # screens are rebuilt exactly
-cargo build --release && tests/e2e.py    # real service: persistence, then measurements
+tests/all.sh                   # every test, then measurements
 gmux help                      # the bundled command line
 ```
 
@@ -62,11 +61,26 @@ same developer, and swaps itself for it: at once while its window is closed,
 otherwise when you click. Sessions run on, as the service is another program.
 While the repository is private it asks `gh` for access.
 
-To release: raise the version in `crates/gmux/Cargo.toml`, commit, push, and run
-`scripts/release.sh`. It builds, signs, notarizes and publishes.
+When Claude has installed a new version, sessions that wait get it by themselves:
+the old one is asked to stop and the new one opens the conversation, with the
+options and the mode it had. The window shows the old picture until the new one
+is there, and keys pressed meanwhile are passed on. Left alone are sessions in
+use in the last minutes, with a text not sent, a question, something running in
+the background, a start that cannot be repeated for certain, or one like
+`claude; deploy` or `X=1 claude`, where the shell would go on or a variable be lost. `gmux refresh`
+does it at once and says which and why.
 
-`tests/scene.py` fills a service with made-up agents; `GMUX_TEST=walk` runs the
-app through them.
+Permissions such as microphone or Documents are given to gmux and hold for all
+sessions, whether the app is open or not. Touch ID works for `sudo` as in any
+terminal. While a program asks for a password, other apps cannot listen to the
+keyboard, and `gmux send` refuses.
 
-The app reads your Ghostty config. The service listens on `~/.gmux/gmux.sock`
-(`GMUX_SOCKET` for another one), for your user only.
+Files dropped on a terminal, or copied in Finder and pasted, are written as paths.
+
+The app reads your Ghostty config; of a theme with a light and a dark side it takes
+the dark one. The service listens on `~/.gmux/gmux.sock`
+(`GMUX_SOCKET` for another one), for your user only. Any program of yours can read
+and control the sessions through it.
+
+To work on it: [CLAUDE.md](CLAUDE.md) for rules, tests and releases,
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works inside.

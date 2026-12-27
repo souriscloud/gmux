@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 struct Limit: Decodable, Equatable {
     let label: String
@@ -26,6 +27,8 @@ struct Session: Decodable, Equatable {
     let changes: Int?
     /// Comes back in its conversation; missing from services that cannot do that.
     let resumes: Bool?
+    /// It asks for a password.
+    let secret: Bool?
     let agent: String?
     let running: String?
 
@@ -38,6 +41,27 @@ struct ServiceStatus: Decodable {
     let current: Bool
     let sessions: Int
     let bytes: Int64
+    /// It runs, but does not answer.
+    var hung: Bool?
+}
+
+/// Says something that needs no decision, or one that `button` stands for.
+/// Never from within a block of the main queue: that would stop everything
+/// else in the app until someone has answered.
+func tell(_ title: String, _ text: String, _ button: String? = nil, _ done: @escaping () -> Void = {}) {
+    if Controller.test != nil { return print("told:", title, text) }
+    let a = NSAlert(), w = controller.window!
+    a.messageText = title
+    a.informativeText = text
+    if let button {
+        a.addButton(withTitle: button)
+        a.addButton(withTitle: "Later")
+    }
+    if w.isVisible, !w.isMiniaturized { return a.beginSheetModal(for: w) { if button != nil, $0 == .alertFirstButtonReturn { done() } } }
+    RunLoop.main.perform {
+        NSApp.activate()
+        if a.runModal() == .alertFirstButtonReturn, button != nil { done() }
+    }
 }
 
 /// The app's side of the service: it watches the session list over the
@@ -54,7 +78,24 @@ final class Service {
     private static let running = NSCondition()
     private static var stopped = false
 
-    static func status() -> ServiceStatus? { try? JSONDecoder().decode(ServiceStatus.self, from: Data(run(["status"]).out.utf8)) }
+    static var isStopped: Bool { running.withLock { stopped } }
+
+    private static func parse(_ r: (code: Int32, out: String)) -> ServiceStatus? {
+        if r.out == "{}" { return nil }
+        return (try? JSONDecoder().decode(ServiceStatus.self, from: Data(r.out.utf8))) ?? ServiceStatus(pid: 0, version: "?", current: true, sessions: 0, bytes: 0, hung: true)
+    }
+
+    /// None if no service runs. Menus wait for this, so not for long.
+    static func status() -> ServiceStatus? {
+        let done = DispatchSemaphore(value: 0), box = OSAllocatedUnfairLock<(Int32, String)>(initialState: (-1, ""))
+        DispatchQueue.global(qos: .userInteractive).async {
+            let r = run(["status"])
+            box.withLock { $0 = r }
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 1.5)
+        return parse(box.withLock { $0 })
+    }
 
     static func start() {
         running.withLock {
@@ -76,7 +117,10 @@ final class Service {
         Thread.detachNewThread { [weak self] in
             // After an update the old service keeps running for the sake of its
             // sessions. With none, nothing is lost by replacing it.
-            if let s = Service.status(), !s.current, s.sessions == 0 { Service.run(["stop"]) }
+            let s = Service.status()
+            if let s, !s.current, s.sessions == 0, !(s.hung ?? false) { Service.run(["stop"]) }
+            // An old service needs the copy it came from, see `Updater.kept`.
+            if s.map({ !($0.hung ?? false) && ($0.current || $0.sessions == 0) }) ?? true { try? FileManager.default.removeItem(at: Updater.kept) }
             while let self {
                 Service.running.withLock { while Service.stopped { Service.running.wait() } }
                 // Also starts the service if it is not running.
@@ -103,12 +147,29 @@ final class Service {
         let body = Array(#"{"do":"watch"}"#.utf8)
         let frame: [UInt8] = [1, UInt8(body.count), 0, 0, 0] + body
         guard write(fd, frame, frame.count) == frame.count else { return }
-        while let head = read(fd, 5) {
-            let len = Int(head[1]) | Int(head[2]) << 8 | Int(head[3]) << 16 | Int(head[4]) << 24
-            guard let data = read(fd, len) else { return }
-            guard head[0] == 14, let w = Service.world(Data(data)) else { continue }
-            DispatchQueue.main.async { self.onWorld(w) }
+        // This never ends, so nothing would ever be released without a pool.
+        while autoreleasepool(invoking: { next(fd) }) {}
+    }
+
+    /// The newest list, until the window has got round to it.
+    private let latest = OSAllocatedUnfairLock<World?>(initialState: nil)
+
+    private func next(_ fd: Int32) -> Bool {
+        guard let head = read(fd, 5) else { return false }
+        let len = Int(head[1]) | Int(head[2]) << 8 | Int(head[3]) << 16 | Int(head[4]) << 24
+        guard let data = read(fd, len) else { return false }
+        guard head[0] == 14, let w = Service.world(Data(data)) else { return true }
+        let waiting = latest.withLock { l in
+            defer { l = w }
+            return l != nil
         }
+        // One that has not been looked at yet is replaced, not queued.
+        if !waiting {
+            DispatchQueue.main.async { [self] in
+                if let w = latest.withLock({ l in defer { l = nil }; return l }) { onWorld(w) }
+            }
+        }
+        return true
     }
 
     private static func world(_ d: Data) -> World? {
@@ -127,10 +188,9 @@ final class Service {
             let r = run(args)
             DispatchQueue.main.async {
                 if r.code == 0 { return done(Int(r.out)) }
-                let a = NSAlert()
-                a.messageText = "That did not work"
-                a.informativeText = r.out
-                a.runModal()
+                // It went by itself just before; that is what was wanted.
+                if ["seen", "kill"].contains(args[0]), r.out.contains("no session") { return }
+                tell("That did not work", r.out)
             }
         }
     }

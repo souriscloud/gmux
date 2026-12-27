@@ -157,18 +157,21 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
         field.setAccessibilityLabel(p.placeholder)
         field.stringValue = p.text
         hint.stringValue = p.hint + (pages.count > 1 ? "   esc back" : "")
-        chips.forEach { $0.removeFromSuperview() }
-        chips = p.chips.enumerated().map { i, t in
-            let b = NSButton(title: t, target: self, action: #selector(choose(_:)))
-            b.tag = i
-            b.refusesFirstResponder = true
-            b.isBordered = false
-            b.wantsLayer = true
-            b.layer?.cornerRadius = 7
-            b.widthAnchor.constraint(equalToConstant: b.intrinsicContentSize.width + 18).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            row.addArrangedSubview(b)
-            return b
+        row.isHidden = p.chips.isEmpty
+        if !p.chips.isEmpty, p.chips != chips.map(\.title) {
+            chips.forEach { $0.removeFromSuperview() }
+            chips = p.chips.enumerated().map { i, t in
+                let b = NSButton(title: t, target: self, action: #selector(choose(_:)))
+                b.tag = i
+                b.refusesFirstResponder = true
+                b.isBordered = false
+                b.wantsLayer = true
+                b.layer?.cornerRadius = 7
+                b.widthAnchor.constraint(equalToConstant: b.intrinsicContentSize.width + 18).isActive = true
+                b.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                row.addArrangedSubview(b)
+                return b
+            }
         }
         mark()
         panel.makeFirstResponder(field)
@@ -183,13 +186,26 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
 
     func windowDidResignKey(_: Notification) { close() }
 
-    func reload() {
+    /// `keep`: nothing was typed, only the list has changed. The same line stays
+    /// chosen, or Return would do something else than what was looked at.
+    func reload(keep: Bool = false) {
         guard let p = pages.last else { return }
+        let at = table.selectedRow, chosen = keep && at > 0 && shown.indices.contains(at) ? shown[at] : nil
+        let was = numberOfRows(in: table)
         shown = p.entries(field.stringValue)
-        table.reloadData()
+        // The rows stay and get new text. AppKit keeps a little of every row
+        // that is taken out and put in again, and this happens with each key.
+        let now = numberOfRows(in: table)
+        if table.numberOfRows != was { table.reloadData() } else if now > was { table.insertRows(at: IndexSet(was..<now)) } else if now < was { table.removeRows(at: IndexSet(now..<was)) }
+        table.enumerateAvailableRowViews { [self] v, r in (v.view(atColumn: 0) as? EntryRow).map { fill($0, r) } }
         if !shown.isEmpty {
-            table.selectRowIndexes([0], byExtendingSelection: false)
-            table.scrollRowToVisible(0)
+            guard let chosen else {
+                table.selectRowIndexes([0], byExtendingSelection: false)
+                return table.scrollRowToVisible(0)
+            }
+            guard let r = shown.firstIndex(where: { $0.title == chosen.title && $0.detail == chosen.detail }) else { return table.deselectAll(nil) }
+            table.selectRowIndexes([r], byExtendingSelection: false)
+            table.scrollRowToVisible(r)
         }
     }
 
@@ -242,6 +258,8 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
         if shown.indices.contains(r) { table.selectRowIndexes([r], byExtendingSelection: false) }
     }
 
+    var chosen: Int { table.selectedRow }
+    func down(_ by: Int) { move(by) }
     func press() { pick() }        // for the self-test
 
     func type(_ s: String) {        // for the self-test
@@ -256,7 +274,7 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
         mark()
     }
 
-    @objc private func clicked() { if table.clickedRow >= 0 { pick() } }
+    @objc private func clicked() { if shown.indices.contains(table.clickedRow) { pick() } }
     @objc private func choose(_ b: NSButton) { chip(b.tag) }
 
     func controlTextDidChange(_: Notification) { reload() }
@@ -281,15 +299,23 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
         return true
     }
 
-    func numberOfRows(in _: NSTableView) -> Int { shown.count }
+    /// Never fewer than fit in the panel; the rest are empty.
+    func numberOfRows(in _: NSTableView) -> Int { max(shown.count, 8) }
+    func tableView(_: NSTableView, shouldSelectRow r: Int) -> Bool { shown.indices.contains(r) }
 
     func tableView(_ t: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         let cell = t.makeView(withIdentifier: .init("f"), owner: nil) as? EntryRow ?? EntryRow()
+        fill(cell, row)
+        return cell
+    }
+
+    private func fill(_ cell: EntryRow, _ row: Int) {
+        cell.isHidden = !shown.indices.contains(row)
+        guard !cell.isHidden else { return }
         let e = shown[row]
         cell.icon.image = e.icon
         cell.name.stringValue = e.title
         cell.detail.stringValue = e.keys.isEmpty ? e.detail : e.detail.isEmpty ? e.keys : e.detail + "   " + e.keys
-        return cell
     }
 }
 

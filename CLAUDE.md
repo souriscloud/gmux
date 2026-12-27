@@ -1,0 +1,95 @@
+# gmux
+
+A native Mac terminal for long-running coding agents. A Rust service owns the
+sessions and outlives the window; a Swift/AppKit app shows them with Ghostty's
+engine. It has to be extremely fast and light, look like a part of macOS, and
+never lose a session. What it does for its user: [README.md](README.md). How it
+works inside, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). What is
+open: [docs/TODO.md](docs/TODO.md).
+
+## Never
+
+- Never touch the gmux in use. It runs from `/Applications/gmux.app` with its
+  data in `~/.gmux`, probably with real work in it, maybe with you in it. Every
+  build you try gets its own `GMUX_SOCKET` in a short temporary path (sockets
+  allow about 100 characters). Stop what you started by process id; no `pkill gmux`.
+- Never type into a session that waits for an approval, an answer or a password,
+  and never weaken the checks that refuse it.
+- Never edit the user's own agent settings (`~/.claude`, `~/.codex`, …). What
+  gmux needs is passed at the start of a session.
+- Never wait for a window, a program, a file or the network while holding a lock
+  in the service, or on the main thread of the app.
+- No panics in the service: it is built with `panic = "abort"`, so one ends all
+  sessions. No `unwrap` on anything that comes from outside.
+- Ghostty stays unmodified, and no code is copied from other terminals.
+- Commit, push and release only when asked. No secrets in the repository;
+  `.env` is ignored by git.
+
+## Build and test
+
+```sh
+scripts/deps.sh                 # once: Ghostty and Zig, into .deps
+scripts/app.sh [target.app]     # build/gmux.app, signed by nobody
+cargo test                      # fast, no service
+tests/all.sh                    # everything, 3 to 4 minutes; do this before a release
+tests/e2e.py check|restart|refresh|stress|measure     # one part of it
+tests/careful.py [names]         # what went wrong once: lost keys, sessions, crashes
+tests/walk.sh gmux.app          # the app walks through its features by itself
+```
+
+- `tests/e2e.py` and the soak tests use `target/release/gmux`: build it first.
+- Tests of the app set `GMUX_TEST`, which keeps its window behind the others and
+  its settings apart. It needs a Mac with a screen, not locked.
+- Measure `latency` and `measure` alone; the rest can run side by side.
+- After a run, no `gmux serve` of yours may be left, and
+  `~/Library/Logs/DiagnosticReports` may hold no new gmux report.
+- A change that could leak or block: also `tests/soak.py`, `tests/soak-app.py`
+  and `tests/stall.py`. Low points that rise from round to round are a leak.
+- A new test has to fail without the fix. Break it on purpose once.
+- Put a new build under a new name; macOS refuses a program that was overwritten
+  while it ran.
+
+What to expect on an M-series Mac: key to picture 11 ms, 0 % CPU when idle,
+142 MB for 15 sessions with full scrollback, 110 MB/s of output.
+
+## The code
+
+| | |
+|---|---|
+| `crates/gmux/src/service.rs` | sessions, their threads, requests, restart, silent Claude update |
+| `…/pipe.rs` | everything that may be blocked by the other side |
+| `…/vt.rs` | libghostty-vt: follows the output, writes the replay |
+| `…/agents.rs`, `fresh.rs`, `meter.rs` | what is known about Claude, Codex, Cursor, Antigravity |
+| `…/status.rs` | working, finished, blocked: where it comes from |
+| `…/layout.rs` | spaces, groups, tabs, splits, options; on disk |
+| `…/client.rs`, `proto.rs`, `main.rs` | connector, frames, command line |
+| `app/main.swift` | `Controller`: window, menus, selection |
+| `app/Stage.swift`, `TerminalView.swift`, `Ghostty.swift` | splits, one terminal, the engine |
+| `app/Sidebar.swift`, `Header.swift`, `State.swift` | list, title bar, signs |
+| `app/Palette.swift`, `Commands.swift`, `Typed.swift` | ⌘K: panel, commands, written commands |
+| `app/Peek.swift`, `Style.swift`, `MenuBar.swift` | small window and notifications, name and colour, menu bar |
+| `app/Service.swift`, `Model.swift` | the app's side of the service |
+| `app/Update.swift` | the app replaces itself |
+| `app/SelfTest.swift` | `GMUX_TEST` modes |
+
+Logic belongs in Rust; the app shows and asks. Whatever can be done with the
+mouse can be done in ⌘K, and features can be switched off there (`Commands.swift`).
+
+Style: short names, few helpers, comments only for the reason. Texts for people
+are plain and short. Views are made once and changed, not made anew: AppKit keeps
+a little of each view that comes and goes. In Rust use `get()` for a copy of
+something under a lock; `guard()` inside a larger expression can live longer than
+it looks.
+
+## Release
+
+1. Version in `crates/gmux/Cargo.toml` (one step per batch of changes), then
+   `cargo build`, so that `Cargo.lock` follows.
+2. `tests/all.sh`, commit, push `main`.
+3. `scripts/release.sh` (`--dry` stops before publishing). It needs the Developer
+   ID in the keychain, `gh` signed in as `souriscloud`, and `NOTARYTOOL_PROFILE`
+   in `.env`. No CI.
+
+Installed copies find it within six hours, or with *Check for Updates*. The app
+is replaced at once if its window is closed; the service only when it has no
+sessions or is restarted from the menu bar.

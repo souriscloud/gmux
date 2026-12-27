@@ -1,9 +1,11 @@
 mod agents;
 mod client;
 mod dirs;
+mod fresh;
 mod git;
 mod layout;
 mod meter;
+mod pipe;
 mod proto;
 mod service;
 mod status;
@@ -31,6 +33,8 @@ gmux spaces                                 spaces, groups, tabs and splits
 gmux edit <json>                            change them, e.g. '{\"op\":\"add_space\",\"name\":\"Work\"}'
 gmux dirs                                   folders to start in, recent ones first
 gmux status                                 the service: process, version, sessions, memory
+gmux refresh                                a new version of Claude for the sessions that wait;
+                                            says which were left alone, and why
 gmux stop                                   end the service; agents and shells are opened
                                             again when it next starts
 gmux serve                                  run the service (starts by itself)";
@@ -42,13 +46,21 @@ fn login(agent: &str, place: &layout::Place) -> io::Result<Vec<String>> {
     env.extend(l.target(place).map(|s| s.env.clone()).unwrap_or_default());
     let dir = service::socket_path();
     let settings = (agent == "claude" && l.on("claude_meter")).then(|| meter::claude_settings(&agents::Homes::new(&env).claude, dir.parent().unwrap_or("/".as_ref())).ok()).flatten();
-    agents::command(agent, "", false, settings.as_deref())
+    agents::command(agent, "", &[], false, settings.as_deref())
 }
 
 fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{m}\n\n{HELP}"));
-    match args.next().as_deref() {
-        Some("serve") => service::run()?,
+    let first = args.next();
+    if ["text", "ls", "find", "watch", "dirs", "spaces", "refresh", "help"].contains(&first.as_deref().unwrap_or("help")) {
+        // `gmux text 3 | head` ends quietly, as everywhere.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    }
+    match first.as_deref() {
+        Some("serve") => {
+            client::stand_alone();
+            service::run()?
+        }
         Some("new") => {
             let (mut name, mut cwd, mut command, mut size) = (None, std::env::current_dir()?, Vec::new(), client::size());
             // Started from inside a session: in the same space.
@@ -178,6 +190,7 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
                 println!("{id}\t{line}");
             }
         }
+        Some("refresh") => print!("{}", client::ask(&Request::Refresh)?.text.unwrap_or_default()),
         Some("dismiss") => drop(client::ask(&Request::Dismiss)?),
         Some("dirs") => {
             let mut out = io::BufWriter::new(io::stdout().lock());
@@ -193,8 +206,13 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
                 println!("{{}}");
                 return Ok(0);
             };
-            let version = client::ask(&Request::Version).ok().and_then(|r| r.text).unwrap_or("older".into());
-            let sessions = client::ask(&Request::List)?.sessions.unwrap_or_default().len();
+            let soon = Some(std::time::Duration::from_secs(1));
+            let Ok(list) = client::ask_for(&Request::List, soon) else {
+                println!("{}", serde_json::json!({ "pid": pid, "version": "?", "current": true, "sessions": 0, "bytes": 0, "hung": true }));
+                return Ok(0);
+            };
+            let sessions = list.sessions.unwrap_or_default().len();
+            let version = client::ask_for(&Request::Version, soon).ok().and_then(|r| r.text).unwrap_or("older".into());
             let mut u: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
             unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, &mut u as *mut _ as _) };
             println!("{}", serde_json::json!({ "pid": pid, "version": version, "current": version == env!("CARGO_PKG_VERSION"), "sessions": sessions, "bytes": u.ri_phys_footprint }));

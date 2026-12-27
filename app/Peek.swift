@@ -90,9 +90,12 @@ final class Peek: NSPanel, NSWindowDelegate {
     }
 
     func windowWillClose(_: Notification) { drop() }
+    func windowDidChangeScreen(_: Notification) { term?.moved() }
     func windowDidBecomeKey(_: Notification) { focus(true) }
     func windowDidResignKey(_: Notification) { focus(false) }
+    var onKey: () -> Void = {}
     private func focus(_ on: Bool) {
+        onKey()
         ghostty_app_set_focus(Ghostty.shared.app, on)
         term?.windowFocus(on)
     }

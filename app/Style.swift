@@ -108,8 +108,9 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         guard !targets.isEmpty else { return NSSound.beep() }
         written = targets.map(\.name)
         at = targets.firstIndex { $0.kind == first } ?? 0
-        kinds.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for (i, t) in targets.enumerated() {
+        let same = kinds.arrangedSubviews.map { ($0 as? NSButton)?.title ?? "" } == targets.map(\.kind.rawValue)
+        if !same { kinds.arrangedSubviews.forEach { $0.removeFromSuperview() } }
+        for (i, t) in targets.enumerated() where !same {
             let b = NSButton(title: t.kind.rawValue, target: self, action: #selector(choose(_:)))
             b.tag = i
             b.isBordered = false
@@ -149,16 +150,16 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         let symbol = t.kind == .space ? c.world.layout.space(space)?.icon ?? "circle" : t.kind == .group ? "folder.fill" : t.kind == .split ? "rectangle.split.2x1.fill" : "terminal.fill"
         icon.image = Icon.image(symbol, 26, tint ?? .secondaryLabelColor)
         icon.isEnabled = t.kind == .space
-        dots.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if t.colored != nil {
-            for n in colors {
+        dots.isHidden = t.colored == nil
+        // Made once. AppKit keeps a little of every view that comes and goes.
+        if dots.arrangedSubviews.isEmpty {
+            for n in [""] + Tint.names {
                 let b = NSButton(image: Tint.swatch(Tint.color(n)), target: self, action: #selector(colour(_:)))
                 b.identifier = .init(n)
                 b.isBordered = false
                 b.refusesFirstResponder = true
                 b.wantsLayer = true
                 b.layer?.cornerRadius = 13
-                b.layer?.borderWidth = n == t.color ? 2 : 0
                 b.layer?.borderColor = NSColor.white.cgColor
                 b.toolTip = n.isEmpty ? "No colour" : n.capitalized
                 b.setAccessibilityLabel(b.toolTip)
@@ -166,6 +167,11 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
                 b.heightAnchor.constraint(equalToConstant: 26).isActive = true
                 dots.addArrangedSubview(b)
             }
+        }
+        for b in dots.arrangedSubviews {
+            let n = b.identifier?.rawValue ?? ""
+            b.isHidden = !colors.contains(n)
+            b.layer?.borderWidth = n == t.color ? 2 : 0
         }
         hint.stringValue = [targets.count > 1 ? "⇥ what to name" : nil, t.colored != nil ? "↑↓ colour" : "the colour belongs to the split", t.kind == .space ? "⌘I icon" : nil, "⏎ save", "esc undo"].compactMap { $0 }.joined(separator: "     ")
     }

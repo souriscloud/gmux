@@ -22,6 +22,10 @@ pub struct Saved {
     pub shell: bool,
     /// It was in the middle of something.
     pub working: bool,
+    /// The options it was started with, see `fresh::options`.
+    pub options: Vec<String>,
+    /// It had more, which are secret or not known.
+    pub partial: bool,
     /// Only what describes the terminal. The login shell sets up the rest, and
     /// secrets in variables do not end up on disk.
     pub env: BTreeMap<String, String>,
@@ -100,14 +104,19 @@ pub fn shell() -> String {
 
 /// An agent the way it would run if typed into a new terminal window, in its
 /// `conversation` if there is one.
-pub fn command(agent: &str, conversation: &str, carry_on: bool, settings: Option<&Path>) -> io::Result<Vec<String>> {
+pub fn command(agent: &str, conversation: &str, options: &[String], carry_on: bool, settings: Option<&Path>) -> io::Result<Vec<String>> {
     let shell = shell();
     let more = if carry_on { format!(" {}", meter::quoted(CARRY_ON.as_ref())) } else { String::new() };
     let known = !conversation.is_empty();
     let line = match agent {
         "shell" | "" => return Ok(vec![shell, "-l".into()]),
         "claude" => {
-            let set = settings.map(|p| format!(" --settings {}", meter::quoted(p))).unwrap_or_default();
+            let plain = |o: &str| o.starts_with("--") && o.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            let mut set: String = options.iter().map(|o| if plain(o) { format!(" {o}") } else { format!(" {}", meter::quoted(o.as_ref())) }).collect();
+            // Theirs count more than our numbers.
+            if let Some(p) = settings.filter(|_| !options.iter().any(|o| o.starts_with("--settings"))) {
+                set += &format!(" --settings {}", meter::quoted(p));
+            }
             if known { format!("claude{set} --resume {conversation}{more}") } else { format!("claude{set}") }
         }
         "codex" if known => format!("codex resume {conversation}{more}"),
@@ -183,12 +192,12 @@ mod tests {
 
     #[test]
     fn opens_again() {
-        let line = |a, c, on| command(a, c, on, None).unwrap().pop().unwrap();
+        let line = |a, c, on| command(a, c, &[], on, None).unwrap().pop().unwrap();
         assert_eq!(line("claude", "", true), "claude");
         assert_eq!(line("claude", ID, false), format!("claude --resume {ID}"));
         assert!(line("codex", ID, true).starts_with(&format!("codex resume {ID} 'The terminal")));
         assert_eq!(line("agy", ID, false), format!("agy --conversation {ID}"));
-        assert!(command("nano", "", false, None).is_err());
+        assert!(command("nano", "", &[], false, None).is_err());
         assert!(!is_id("3dc2498f-64f6-40b3-8aad-5d1da531b67;rm") && is_id(ID));
     }
 }

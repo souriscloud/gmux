@@ -289,6 +289,35 @@ extension Controller {
         check("shows its terminal", "true", {}, { [self] in String(session(n("orbit"))?.attached ?? false) })
         check("command W there", "2 false", { _ = self.peek.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!) }, { [self] in "\(["orbit", "web"].filter { session(n($0)) != nil }.count) \(peek.isVisible)" })
         check("goes once answered", "true false", { self.answer(n("orbit")); let was = self.peek.isVisible; mark = was ? 1 : 0; tell("orbit", "working") }, { [self] in "\(mark == 1) \(peek.isVisible)" })
+        // The same for the session that is in the tab here.
+        check("small window, same tab", "true orbit", { self.select(session: n("orbit")); tell("orbit", "blocked:kind=permission:msg=QXBwbHk/"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.hidden = true; self.answer(n("orbit")); self.hidden = false } }, { [self] in "\(stage.pane(n("orbit")) == nil && session(n("orbit"))?.attached == true) \(peek.session.flatMap { session($0)?.name } ?? "-")" })
+        check("stays there", "true orbit", { Service.change(["rename", String(n("notes")), "notes"]); Service.edit("set", ["id": self.tab!.id, "name": "x"]); Service.edit("set", ["id": self.tab!.id, "name": ""]) }, { [self] in "\(stage.pane(n("orbit")) == nil && session(n("orbit"))?.attached == true) \(peek.session.flatMap { session($0)?.name } ?? "-")" })
+        check("and comes back", "true", { self.peek.close() }, { [self] in String(stage.pane(n("orbit")) != nil && session(n("orbit"))?.attached == true) })
+        check("chosen here closes it", "true false", { self.hidden = true; self.answer(n("orbit")); self.hidden = false; self.select(session: n("orbit")) }, { [self] in "\(stage.pane(n("orbit")) != nil) \(peek.isVisible)" })
+        // A list that arrives late does not move what was chosen.
+        check("choice stays", "true", { self.palette.open(self.commandPage(), over: self.window); self.palette.down(3); mark = Double(self.palette.chosen); self.palette.reload(keep: true) }, { [self] in String(palette.chosen == Int(mark) && mark == 3) })
+        check("files as paths", "/tmp/a\\ b\\'c /tmp/d", { self.palette.close() }, {
+            let p = NSPasteboard(name: .init("gmux-test"))
+            p.clearContents()
+            p.writeObjects([NSURL(fileURLWithPath: "/tmp/a b'c"), NSURL(fileURLWithPath: "/tmp/d")])
+            return Ghostty.paths(p) ?? "-"
+        })
+        check("read aloud", "true", { self.select(session: n("notes")) }, { [self] in String((stage.current?.term.accessibilityValue() as? String ?? "").count > 1) })
+        check("out of sight and back", "true", { self.window.orderOut(nil); self.stage.clear(); self.window.orderBack(nil); self.windowDidDeminiaturize(Notification(name: .init("x"))) }, { [self] in String(!stage.visible.isEmpty) })
+        // The header tells of the tab.
+        check("header: approval", "orbit Needs approval", { self.select(session: n("orbit")); tell("orbit", "blocked:kind=permission:msg=QXBwbHk/") }, { [self] in header.model.parts.count > 1 ? (header.model.sign == "orbit needs approval" ? "orbit Needs approval" : header.model.sign) : header.model.name + " " + header.model.sign })
+        check("header: working", "false", { tell("orbit", "working") }, { [self] in String(header.model.look.doing.blocked) })
+        check("password noticed", "Password", { self.select(session: n("notes")); Service.run(["send", String(n("notes")), "stty -echo; read x; stty echo"]) }, { [self] in header.model.lock.isEmpty ? "-" : header.model.lock })
+        check("and over", "-", { Service.run(["send", String(n("notes")), "--force", "x"]) }, { [self] in header.model.lock.isEmpty ? "-" : header.model.lock })
+        check("no login line", "false", {}, { [self] in String(stage.panes.contains { ($0.term.accessibilityValue() as? String ?? "").contains("Last login") }) })
+        // Its connection to the service lost, as after a long hang.
+        check("terminal comes back", "true", {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            p.arguments = ["-P", String(getpid())]
+            try? p.run()
+            p.waitUntilExit()
+        }, { [self] in String(stage.current != nil && session(n("notes"))?.attached == true) })
         // Naming and colouring in one small panel.
         check("name and colour", "Session", { self.select(session: n("notes")); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { key("r", .command) } }, { [self] in style.isVisible ? style.kind?.rawValue ?? "-" : "-" })
         var before = ""
@@ -362,8 +391,84 @@ check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group
         NSLog("gmux-test runs %@ background %@ sessions %d", Updater.version, String(Updater.background), world.sessions.count)
     }
 
+    /// The header in different situations, one after the other, for screenshots.
+    func tryHeader() {
+        func n(_ s: String) -> Int { world.sessions.first { $0.name == s }?.id ?? 0 }
+        let wide = window.frame
+        let all: [(String, () -> Void)] = [
+            ("approval", { self.select(session: n("orbit")); Service.run(["send", String(n("orbit")), "--force", "\\033]7501;state=blocked:kind=permission:msg=QmFzaDogbnBtIHB1Ymxpc2ggLS1hY2Nlc3MgcHVibGlj\\007"]) }), ("group", { self.select(session: n("api")) }), ("working", { self.select(session: n("gmux")) }), ("shell", { self.select(session: n("notes")) }),
+            ("narrow", { self.select(session: n("shop")); self.window.setFrame(NSRect(x: wide.minX, y: wide.minY, width: 640, height: 420), display: true) }),
+            ("bare", { self.window.setFrame(wide, display: true); self.window.contentViewController.map { ($0 as! NSSplitViewController).splitViewItems[0].isCollapsed = true } }),
+            ("empty", { Service.edit("add_space", ["name": "Fresh"]) { if let id = $0 { self.go(id) } } }),
+        ]
+        for (i, a) in all.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6, execute: a.1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6 + 0.9) { print("shot", a.0, self.window.windowNumber); fflush(stdout) }
+        }
+    }
+
+    func tryAbout() {
+        about()
+        print("window", NSApp.windows.first { $0 !== window && $0.isVisible && $0.styleMask.contains(.titled) }?.windowNumber ?? 0, NSApp.mainMenu!.items.map { $0.submenu!.title })
+        fflush(stdout)
+    }
+
+    /// One kind of use, over and over, for tests/soak-app.py: after each round
+    /// what the app holds. It has to level off.
+    func trySoak() {
+        let env = ProcessInfo.processInfo.environment
+        let kind = env["GMUX_SOAK"] ?? "tabs", rounds = Int(env["ROUNDS"] ?? "") ?? 8, secs = Double(env["SECS"] ?? "") ?? 5
+        let ids = world.sessions.map(\.id), frame = window.frame
+        var n = 0, k = 0
+        func held() -> String {
+            var i = task_vm_info_data_t(), c = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            withUnsafeMutablePointer(to: &i) { p in p.withMemoryRebound(to: integer_t.self, capacity: Int(c)) { _ = task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &c) } }
+            var threads: thread_act_array_t?, count = mach_msg_type_number_t()
+            task_threads(mach_task_self_, &threads, &count)
+            for t in 0..<Int(count) { mach_port_deallocate(mach_task_self_, threads![t]) }
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: threads), vm_size_t(count) * vm_size_t(MemoryLayout<thread_t>.stride))
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0
+            return String(format: "%.1f %d %d %d", Double(i.phys_footprint) / 1048576, files, count, stage.panes.count)
+        }
+        let steps: [String: () -> Void] = [
+            "tabs": { self.select(session: ids[k % ids.count]) },
+            "palette": {
+                switch k % 5 {
+                case 0: self.palette.open(self.commandPage(), over: self.window)
+                case 1: self.palette.type("sp")
+                case 2: self.palette.open(self.newPage(), over: self.window)
+                case 3: self.palette.type("wo")
+                default: self.palette.close()
+                }
+            },
+            "peek": {
+                let s = self.world.sessions[k / 2 % ids.count]
+                if k % 2 == 0 { self.peek.show(s, self.look(s)) } else { self.peek.performClose(nil) }
+            },
+            "style": { if k % 2 == 0 { self.style.open(.space) } else { self.style.press(#selector(NSResponder.cancelOperation(_:))) } },
+            "resize": { self.window.setFrame(NSRect(x: frame.minX, y: frame.minY, width: 700 + CGFloat(k * 37 % 500), height: 420 + CGFloat(k * 23 % 300)), display: true) },
+            "search": { if k % 3 == 0 { self.stage.find("a") } else if k % 3 == 1 { self.stage.find("1") } else { self.stage.search.close() } },
+            // The rest comes from outside.
+            "output": {}, "world": {}, "churn": { if let l = self.world.sessions.last { self.select(session: l.id) } }, "idle": {},
+        ]
+        let pause = ["tabs": 0.03, "peek": 0.12, "palette": 0.03, "churn": 0.1][kind] ?? 0.05
+        print("held", held()); fflush(stdout)
+        func go(_ end: Double) {
+            guard CACurrentMediaTime() < end else {
+                n += 1
+                print("held", held(), k); fflush(stdout)
+                if n == rounds { return }
+                return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { go(CACurrentMediaTime() + secs) }
+            }
+            steps[kind]!()
+            k += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + pause) { go(end) }
+        }
+        go(CACurrentMediaTime() + secs)
+    }
+
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "update": (0.5, tryUpdate), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

@@ -163,7 +163,7 @@ extension Controller {
                 DispatchQueue.main.async {
                     guard self.found.text == q else { return }
                     self.found.lines = lines
-                    self.palette.reload()
+                    self.palette.reload(keep: true)
                 }
             }
         }

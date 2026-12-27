@@ -33,7 +33,7 @@ final class Stage: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        registerForDraggedTypes([.gmux])
+        registerForDraggedTypes([.gmux, .fileURL])
         target.wantsLayer = true
         target.layer?.cornerRadius = 8
         target.layer?.borderWidth = 2
@@ -66,7 +66,15 @@ final class Stage: NSView {
 
     override func draggingEntered(_ i: NSDraggingInfo) -> NSDragOperation { draggingUpdated(i) }
 
+    /// Files from elsewhere: their paths are written where they are dropped.
+    private func files(_ i: NSDraggingInfo) -> (String, Pane)? {
+        let at = convert(i.draggingLocation, from: nil)
+        guard let t = Ghostty.paths(i.draggingPasteboard), let p = visible.first(where: { !$0.isHidden && $0.frame.contains(at) }) else { return nil }
+        return (t, p)
+    }
+
     override func draggingUpdated(_ i: NSDraggingInfo) -> NSDragOperation {
+        if files(i) != nil { return .copy }
         guard let (_, p, side) = goal(i) else {
             target.isHidden = true
             return []
@@ -99,6 +107,11 @@ final class Stage: NSView {
 
     override func performDragOperation(_ i: NSDraggingInfo) -> Bool {
         target.isHidden = true
+        if let (t, p) = files(i) {
+            p.term.write(t)
+            focus(p.session)
+            return true
+        }
         guard let (cargo, p, side) = goal(i) else { return false }
         onDrop(cargo, p.session, side)
         return true
@@ -117,6 +130,10 @@ final class Stage: NSView {
         onRatio(n.id, first ? Double(percent) / 100 : 1 - Double(percent) / 100)
     }
 
+    /// The session that is in the small window, if one is.
+    var elsewhere: () -> Int? = { nil }
+    /// A terminal went by itself.
+    var onLost: () -> Void = {}
     func pane(_ session: Int?) -> Pane? { panes.first { $0.session == session } }
     var current: Pane? { pane(focused) }
     var visible: [Pane] { panes.filter { p in tab?.sessions.contains(p.session) ?? false } }
@@ -132,14 +149,17 @@ final class Stage: NSView {
         let now = turn
         let wasEmpty = !panes.contains { !$0.isHidden && $0.alphaValue == 1 }
         window?.layoutIfNeeded()
-        for id in ids where pane(id) == nil {
+        for id in ids where pane(id) == nil && elsewhere() != id {
             var size = bounds.size
             item?.root?.rects(bounds, gap: 1, { if $0 == id { size = $1.size } })
             let p = Pane(id, scale: window?.backingScaleFactor ?? 2, size: size)
             p.alphaValue = wasEmpty ? 1 : 0
             p.term.onClose = { [weak self, weak p] in
                 // The connector ended: the session did, or another window took it.
-                if let self, let p { self.drop(p) }
+                if let self, let p {
+                    self.drop(p)
+                    self.onLost()
+                }
             }
             p.term.onFocus = { [weak self] in
                 guard let self, self.focused != id, self.tab?.sessions.contains(id) ?? false else { return }
@@ -148,9 +168,11 @@ final class Stage: NSView {
                 self.mark()
                 self.onFocus(id)
             }
-            p.bar.onClose = { [weak self] in self?.onClose(id) }
-            p.bar.onPress = { [weak self] in self?.focus(id) }
-            p.bar.makeMenu = { [weak self] in self?.paneMenu(id) }
+            p.onBar = { [weak self] b in
+                b.onClose = { self?.onClose(id) }
+                b.onPress = { self?.focus(id) }
+                b.makeMenu = { self?.paneMenu(id) }
+            }
             panes.append(p)
             addSubview(p)
         }
@@ -170,10 +192,12 @@ final class Stage: NSView {
                     p.alphaValue = 1
                     p.term.shown = true
                 } else {
+                    if !p.isHidden || p.left == 0 { p.left = CACurrentMediaTime() }
                     p.isHidden = true
                     p.term.setVisible(false)
                 }
             }
+            self.tidy()
         }
         if late.isEmpty || wasEmpty {
             reveal()
@@ -189,6 +213,21 @@ final class Stage: NSView {
         if moved || window?.firstResponder as? TerminalView !== current?.term { window?.makeFirstResponder(current?.term) }
         mark()
     }
+
+    /// Each kept one costs about 35 MB and follows its session unseen. After a
+    /// few minutes only the one used before stays; the others take a moment.
+    private var tidying = false
+    private func tidy() {
+        let now = CACurrentMediaTime(), spare = panes.filter(\.isHidden).filter { !(tab?.sessions.contains($0.session) ?? false) }.dropFirst()
+        for p in spare where now - p.left > Stage.patience { drop(p) }
+        guard !tidying, spare.contains(where: { now - $0.left <= Stage.patience }) else { return }
+        tidying = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Stage.patience / 3 + 0.1) { [weak self] in
+            self?.tidying = false
+            self?.tidy()
+        }
+    }
+    static let patience = Double(ProcessInfo.processInfo.environment["GMUX_PATIENCE"] ?? "") ?? 180
 
     /// Nothing is drawn for a window nobody can see. Test windows lie behind others.
     var onScreen: Bool { Controller.test != nil || window?.occlusionState.contains(.visible) ?? true }
@@ -231,7 +270,7 @@ final class Stage: NSView {
 
     private func mark() {
         for p in visible {
-            p.bar.set(focused: p.session == focused, tint: tint, zoomed: zoomed)
+            if p.split { p.bar.set(focused: p.session == focused, tint: tint, zoomed: zoomed) }
             // A new surface believes it has the keyboard until told.
             p.term.windowFocus(window?.isKeyWindow ?? false)
         }
@@ -303,7 +342,17 @@ final class Line: NSView {
 final class Pane: NSView {
     let session: Int
     let term: TerminalView
-    let bar = PaneBar()
+    /// Made when it is first in a split; most never are.
+    private(set) lazy var bar: PaneBar = {
+        let b = PaneBar()
+        addSubview(b)
+        onBar(b)
+        return b
+    }()
+    var onBar: (PaneBar) -> Void = { _ in }
+    private var made = false
+    /// When it was last in view.
+    var left = 0.0
     var split = false { didSet { if split != oldValue { place() } } }
 
     init(_ session: Int, scale: CGFloat, size: NSSize) {
@@ -311,7 +360,6 @@ final class Pane: NSView {
         term = TerminalView(session: session, scale: scale, size: size)
         super.init(frame: NSRect(origin: .zero, size: size))
         addSubview(term)
-        addSubview(bar)
         place()
     }
 
@@ -325,8 +373,7 @@ final class Pane: NSView {
 
     private func place() {
         let h: CGFloat = split ? 26 : 0
-        bar.isHidden = !split
-        bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: h)
+        if split || made { bar.isHidden = !split; bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 26); made = true }
         term.frame = NSRect(x: 0, y: h, width: bounds.width, height: max(bounds.height - h, 1))
     }
 }
@@ -340,7 +387,7 @@ final class PaneBar: NSView, NSDraggingSource {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        let bg = Ghostty.shared.background
+        let bg = Ghostty.shared.dark
         layer?.backgroundColor = bg.cgColor
         name.font = .systemFont(ofSize: 11, weight: .medium)
         name.lineBreakMode = .byTruncatingTail
@@ -372,15 +419,25 @@ final class PaneBar: NSView, NSDraggingSource {
         session = s.id
         state.set(look)
         icon.image = s.kind.badge(16)
-        let t = s.name + "  ·  " + s.detail + (l.on("context") ? s.context.map { "  ·  \($0)%" } ?? "" : "") + (s.git.isEmpty ? "" : "  ·  " + s.git)
-        if name.stringValue != t { name.stringValue = t }
+        let t = s.detail + (l.on("context") ? s.context.map { "  ·  \($0)%" } ?? "" : "") + (s.git.isEmpty ? "" : "  ·  " + s.git)
+        if said != [s.name, t] { said = [s.name, t]; write() }
     }
 
     func set(focused: Bool, tint: NSColor, zoomed: Bool) {
         close.toolTip = zoomed ? "End session (the split is behind this part, ⇧⌘⏎)" : "End session"
-        layer?.backgroundColor = focused ? tint.withAlphaComponent(0.42).cgColor : Ghostty.shared.background.cgColor
-        name.textColor = focused ? .labelColor : .tertiaryLabelColor
+        layer?.backgroundColor = focused ? tint.withAlphaComponent(0.26).cgColor : Ghostty.shared.dark.cgColor
+        if self.focused != focused { self.focused = focused; write() }
         icon.alphaValue = focused ? 1 : 0.55
+    }
+
+    private var said: [String] = [], focused = false
+    private func write() {
+        guard said.count == 2 else { return }
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        let t = NSMutableAttributedString(string: said[0], attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: focused ? NSColor.labelColor : .secondaryLabelColor, .paragraphStyle: p])
+        t.append(NSAttributedString(string: "   " + said[1], attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: focused ? NSColor.secondaryLabelColor : .tertiaryLabelColor, .paragraphStyle: p]))
+        name.attributedStringValue = t
     }
 
     @objc private func end() { onClose() }

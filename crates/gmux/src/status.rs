@@ -51,7 +51,7 @@ pub struct Record {
     pub progress: Option<u8>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Status {
     /// By id; the program itself has an empty one.
     records: BTreeMap<String, (u64, Record)>,

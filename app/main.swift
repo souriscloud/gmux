@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import GhosttyKit
 
 /// The window: a space's tabs on the left, the chosen one on the right.
@@ -6,6 +7,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static let test = ProcessInfo.processInfo.environment["GMUX_TEST"]
     static let defaults = test == nil ? UserDefaults.standard : UserDefaults(suiteName: "gmux-test")!
 
+    private let dark: Void = Ghostty.shared.darken()      // first of all
     let service = Service()
     var world = World()
     /// When a session was last in use, and what of it was reported as seen.
@@ -14,6 +16,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The tab last used in each space, the session last used in each tab.
     private var lastTab: [Int: Int] = [:], lastSession: [Int: Int] = [:]
     private var wanted: Int?
+    /// Spaces are known: there is a service, and it answers.
+    private var connected: Bool { !world.layout.spaces.isEmpty }
     /// The last search through all sessions.
     var found: (text: String, lines: [(Int, String)]?) = ("", nil)
     var window: NSWindow!
@@ -21,7 +25,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) lazy var sidebar = Sidebar(self)
     let palette = Palette(), folders = Folders()
     var bar: MenuBar!
-    private let header = Header()
+    let header = Header()
     private(set) lazy var peek = Peek()
     let notifier = Notifier()
     let updater = Updater()
@@ -43,10 +47,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_: Notification) {
         menu()
+        // Holding a key repeats it, as in every terminal, instead of offering accents.
+        UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
+        // ⌃1 to ⌃9 by place: on many keyboards digits need shift, and menus do not find them.
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] in self?.digit($0) ?? false ? nil : $0 }
+        stage.elsewhere = { [weak self] in self?.peek.session }
         bar = MenuBar(self)     // before the window: that may become key at once
         Ghostty.shared.onAction = { [weak self] in self?.handle($0) ?? false }
         stage.onFocus = { [weak self] in self?.focus($0) }
         stage.onClose = { [weak self] in self?.end([$0]) }
+        // Most often its session ended, and the list says so in a moment.
+        stage.onLost = { [weak self] in DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.mend() } }
         stage.onRatio = { Service.edit("ratio", ["id": $0, "ratio": $1]) }
         stage.onDrop = { [weak self] in self?.drop($0, on: $1, $2) }
         Ghostty.shared.onSearch = { [weak self] t, n, i in
@@ -87,6 +98,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "gmux"
+        window.titleVisibility = .hidden        // the header has it
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.contentViewController = split
@@ -97,10 +109,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.toolbar = toolbar
         window.toolbarStyle = .unifiedCompact
         window.addTitlebarAccessoryViewController(header)
+        setUpHeader()
         // The title bar continues the terminal's background.
-        let strip = NSView()
-        strip.wantsLayer = true
-        strip.layer?.backgroundColor = Ghostty.shared.background.cgColor
+        let strip = header.wash
         strip.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(strip)
         NSLayoutConstraint.activate([
@@ -144,23 +155,41 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             show(t, w)
         } else if window.isVisible, let s = current {
             if let t = s.tabs.first(where: { $0.id == tab?.id }) {
-                if t != tab { show(t, focused.flatMap { t.sessions.contains($0) ? $0 : nil }) }
+                if t != tab { show(t, focused.flatMap { t.sessions.contains($0) ? $0 : nil }, asked: false) }
             } else {
                 // Its tab is gone: the one that took its place.
                 let old = was.layout.space(s.id)?.tabs.firstIndex { $0.id == tab?.id }
                 let near = focused.flatMap { f in s.tabs.first { $0.sessions.contains(f) } }
-                show(near ?? last(s) ?? old.flatMap { s.tabs.isEmpty ? nil : s.tabs[min($0, s.tabs.count - 1)] } ?? s.tabs.last, near == nil ? nil : focused)
+                show(near ?? last(s) ?? old.flatMap { s.tabs.isEmpty ? nil : s.tabs[min($0, s.tabs.count - 1)] } ?? s.tabs.last, near == nil ? nil : focused, asked: false)
             }
         }
+        mend()
         refresh()
         if let id = peek.session { peek.update(session(id), session(id).map(look) ?? .init()) }
-        notifier.update(wanting(world.sessions).filter { !isSeen($0.id) && $0.id != peek.session }, on: world.layout.on("notify"),
-                        away: { [weak self] in !(self?.window.isKeyWindow ?? false) }, still: { [weak self] in self?.session($0) })
+        // Without a connection nobody has stopped waiting.
+        if connected { notifier.update(wanting(world.sessions).filter { !isSeen($0.id) && $0.id != peek.session }, on: world.layout.on("notify"),
+                        away: { [weak self] in !(self?.window.isKeyWindow ?? false) }, still: { [weak self] in self?.session($0) }) }
+    }
+
+    /// A terminal can lose its connection, as when the service was started
+    /// again. If nobody else shows that session now, it comes back here.
+    private var mended = 0.0
+    private func mend() {
+        func lost() -> Bool { window.isVisible && tab?.sessions.contains { id in stage.pane(id) == nil && peek.session != id && session(id)?.attached == false } ?? false }
+        guard lost() else { return }
+        // Not again and again, should it fail each time.
+        let wait = max(0, mended + 1.5 - CACurrentMediaTime())
+        if wait > 0 { return DispatchQueue.main.asyncAfter(deadline: .now() + wait + 0.05) { [weak self] in if lost() { self?.mend() } } }
+        mended = CACurrentMediaTime()
+        stage.show(tab, focus: focused)
     }
 
     private func last(_ s: Space) -> Item? { s.tabs.first { $0.id == lastTab[s.id] } }
 
-    private func show(_ t: Item?, _ focus: Int?, step: Int = 0) {
+    /// `asked`: by the person, and not because something changed.
+    private func show(_ t: Item?, _ focus: Int?, step: Int = 0, asked: Bool = true) {
+        // They want it here now.
+        if asked, let p = peek.session, t?.sessions.contains(p) ?? false { peek.close() }
         if let t, let s = world.layout.space(of: t.id) {
             spaceID = s.id
             lastTab[s.id] = t.id
@@ -180,19 +209,56 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refresh()
     }
 
+    /// While a password is asked for, no other app may listen to the keyboard.
+    private var guarded = false
+    private func guardTyping() {
+        let at = peek.isKeyWindow ? peek.session : window.isKeyWindow || Controller.test == "secret" ? focused : nil
+        let on = at.flatMap(session)?.secret ?? false
+        guard on != guarded else { return }
+        guarded = on
+        if on { EnableSecureEventInput() } else { DisableSecureEventInput() }
+    }
+
+    @objc func about() {
+        let c = NSMutableAttributedString(), p = NSMutableParagraphStyle()
+        p.alignment = .center
+        p.paragraphSpacing = 6
+        func add(_ t: String, _ link: String? = nil) {
+            var a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p]
+            if let link { a[.link] = URL(string: link) }
+            c.append(NSAttributedString(string: t, attributes: a))
+        }
+        add("A home for long-running coding agents.\n")
+        let s = Service.status()
+        add(s.map { $0.hung ?? false ? "The service is not answering\n" : "Service \($0.version)" + ($0.current ? "" : ", new at its next start") + " · \($0.sessions) session\($0.sessions == 1 ? "" : "s")\n" } ?? "Service stopped\n")
+        add("Terminal by ")
+        add("Ghostty", "https://ghostty.org")
+        add(" (MIT)")
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: c, .version: ""])
+    }
+
+    @objc func shortcuts() { palette.open(Page("Commands") { self.help($0) }, over: window) }
+    @objc func openHome() { NSWorkspace.shared.open(URL(string: "https://github.com/souriscloud/gmux")!) }
+
     /// Everything around the terminals, from what is known now.
     private func refresh(_ step: Int = 0) {
         StateView.animates = world.layout.on("animation")
         stage.tint = tint
-        for p in stage.visible { if let s = session(p.session) { p.bar.set(s, look(s), world.layout) } }
+        for p in stage.visible where p.split { if let s = session(p.session) { p.bar.set(s, look(s), world.layout) } }
         sidebar.update(by: step)
         let s = focused.flatMap(session)
         let (name, sub) = (tab.map(title) ?? current?.name ?? "gmux", s.map { $0.detail + ($0.git.isEmpty ? "" : "  ·  " + $0.git) } ?? "")
         if window.title != name { window.title = name }
         if window.subtitle != sub { window.subtitle = sub }
-        empty.stringValue = "Nothing in “\(current?.name ?? "gmux")” yet\n⌘T starts a session\n⌘K does everything else"
-        empty.isHidden = tab != nil
-        header.set(s, world.layout)
+        let bare = stage.visible.isEmpty
+        empty.stringValue = !connected ? (Service.isStopped ? "The service is stopped\nStart it from the menu bar" : "")
+            : tab == nil ? "Nothing in “\(current?.name ?? "gmux")” yet\n⌘T starts a session\n⌘K does everything else"
+            : peek.session.map { tab!.sessions.contains($0) } ?? false ? "Open in the small window" : ""
+        empty.isHidden = !bare
+        stage.layer?.backgroundColor = bare ? Ghostty.shared.background.cgColor : nil
+        guardTyping()
+        header.set(headline(), s, world.layout)
         palette.renew()
         // The one in view needs no pointer to itself.
         let waiting = world.sessions.filter { $0.attention && !isSeen($0.id) }.count
@@ -300,10 +366,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.wanted = id
                     self.update(self.world)
                 } else {
-                    let a = NSAlert()
-                    a.messageText = "The session did not start"
-                    a.informativeText = r.out
-                    a.runModal()
+                    tell("The session did not start", r.out)
                 }
             }
         }
@@ -322,18 +385,33 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func open(_ p: Page) {
         if Controller.test == nil { NSApp.activate() }
         palette.open(p, over: window)
-        folders.refresh { [weak self] in self?.palette.reload() }
+        folders.refresh { [weak self] in self?.palette.reload(keep: true) }
     }
 
     @objc func newSession() { open(newPage()) }
     @objc func commands() { open(commandPage()) }
     @objc func addSpace() { open(newSpace()) }
-    @objc func splitRight() { if let f = focused { split(f, down: false) } }
-    @objc func splitDown() { if let f = focused { split(f, down: true) } }
-    @objc func endSession() { if let f = focused { end([f]) } }
-    @objc func endTab() { if let t = tab { end(t.sessions) } }
+    /// The menu's shortcuts reach here from every window of the app. In one of
+    /// the others they are not about the session behind it.
+    private func other(close: Bool = true) -> Bool {
+        guard let k = NSApp.keyWindow, k !== window, k.sheetParent !== window else { return false }
+        if close { k === palette.window ? palette.close() : k.performClose(nil) } else { NSSound.beep() }
+        return true
+    }
+
+    private func digit(_ e: NSEvent) -> Bool {
+        let keys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+        guard e.modifierFlags.intersection([.command, .control, .option, .shift]) == .control, e.window === window, let i = keys.firstIndex(of: e.keyCode), world.layout.spaces.indices.contains(i) else { return false }
+        go(world.layout.spaces[i].id)
+        return true
+    }
+
+    @objc func splitRight() { if other(close: false) { return }; if let f = focused { split(f, down: false) } }
+    @objc func splitDown() { if other(close: false) { return }; if let f = focused { split(f, down: true) } }
+    @objc func endSession() { if other() { return }; if let f = focused { end([f]) } }
+    @objc func endTab() { if other() { return }; if let t = tab { end(t.sessions) } }
     @objc func endSpace() { if let s = current { end(s.sessions) } }
-    @objc func endAll() { end(world.sessions.map(\.id)) }
+    @objc func endAll() { if other() { return }; end(world.sessions.map(\.id)) }
     @objc func goto(_ i: NSMenuItem) { if let all = current?.tabs, all.indices.contains(i.tag) { show(all[i.tag], nil) } }
     @objc func gotoSpace(_ i: NSMenuItem) { if world.layout.spaces.indices.contains(i.tag) { go(world.layout.spaces[i.tag].id) } }
     @objc func next() { step(1) }
@@ -349,22 +427,37 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func findNext() { stage.search.step(false) }
     @objc func findPrevious() { stage.search.step(true) }
 
+    var hidden = false      // for the self-test: as if behind other windows
+
     /// Its terminal in a small window of its own, which goes when it is answered.
     func answer(_ id: Int) {
         guard let s = session(id) else { return }
         if stage.focused == id, window.isKeyWindow { return }
         // A session shows in one place at a time.
         if let p = stage.pane(id) {
-            if stage.visible.contains(p), window.isVisible, window.occlusionState.contains(.visible) { return present(id) }
-            stage.clear()
+            if stage.visible.contains(p), window.isVisible, window.occlusionState.contains(.visible), !hidden { return present(id) }
+            // Only the terminal: its tab stays, or the next change would bring it back here.
+            stage.drop(p)
         }
+        peek.onKey = { [weak self] in self?.guardTyping() }
         peek.onGo = { [weak self] in self?.present($0) }
         peek.show(s, look(s))
+        refresh()
     }
 
     /// Cut off by a restart, and told to go on.
     func carryOn(_ all: [Session]) {
         for s in all { Service.change(["send", String(s.id), "The terminal was restarted while you were working. Check what is already done, then continue where you left off."]) }
+    }
+
+    /// The service does this by itself too; here at once, and it says what it left alone.
+    func freshen() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Service.run(["refresh"])
+            DispatchQueue.main.async {
+                tell(r.out.isEmpty ? "Claude is up to date in every session" : "Claude in your sessions", r.out)
+            }
+        }
     }
 
     func showChanges(_ s: Session) {
@@ -431,6 +524,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_: Notification) {
         stage.clear()
         NSApp.setActivationPolicy(.accessory)
+        // Nobody looks now. Not at once: some open it again right away.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in if self?.updater.ready != nil { self?.updateReady() } }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
@@ -443,12 +538,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func keyChanged(_ on: Bool) {
         if on || !(peek.isKeyWindow) { ghostty_app_set_focus(Ghostty.shared.app, on) }
         stage.visible.forEach { $0.term.windowFocus(on) }
+        guardTyping()
         if on {
             seen()
             refresh()
+            if let p = peek.session, tab?.sessions.contains(p) ?? false { peek.close() }
         }
     }
-    func windowDidChangeOcclusionState(_: Notification) { stage.visible.forEach { $0.term.setVisible(stage.onScreen) } }
+    func windowDidChangeOcclusionState(_: Notification) {
+        stage.visible.forEach { $0.term.setVisible(stage.onScreen) }
+        if window.occlusionState.contains(.visible) { update(world) }
+    }
+    // What happened while it was out of sight.
+    func windowDidDeminiaturize(_: Notification) { update(world) }
+    func applicationDidUnhide(_: Notification) { update(world) }
+    func windowDidChangeScreen(_: Notification) { stage.panes.forEach { $0.term.moved() } }
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         present(nil)
         return true
@@ -471,7 +575,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         func arrow(_ k: Int) -> String { String(UnicodeScalar(k)!) }
         let (up, down, left, right) = (arrow(NSUpArrowFunctionKey), arrow(NSDownArrowFunctionKey), arrow(NSLeftArrowFunctionKey), arrow(NSRightArrowFunctionKey))
         add("gmux", [
-            item("About gmux", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), item("Check for Updates…", #selector(checkForUpdates), ""), .separator(),
+            item("About gmux", #selector(about), ""), item("Check for Updates…", #selector(checkForUpdates), ""), .separator(),
             item("Command Palette…", #selector(commands), "k"), item("Settings…", #selector(settings), ","), .separator(), item("Hide gmux", #selector(NSApplication.hide), "h"),
             item("Close to Menu Bar", #selector(closeToMenuBar), "q"), item("Quit gmux, Keep Sessions Running", #selector(NSApplication.terminate), "q", [.command, .option]),
         ])
@@ -480,7 +584,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item("End Session", #selector(endSession), "w"), item("End Whole Split", #selector(endTab), "w", [.command, .shift]),
             item("End All in This Space…", #selector(endSpace), ""), item("End All Sessions…", #selector(endAll), "w", [.command, .option]),
         ])
-        add("Edit", [item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll), "a"), .separator(),
+        add("Edit", [item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll), "a"), .separator(),
                      item("Find…", #selector(find), "f"), item("Find Next", #selector(findNext), "g"), item("Find Previous", #selector(findPrevious), "g", [.command, .shift]), .separator(),
                      item("Name and Colour…", #selector(nameIt), "r"), item("Name and Colour of the Space…", #selector(nameSpace), "r", [.command, .shift])])
         add("Space", [
@@ -498,6 +602,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item("Part Above", #selector(paneUp), up, [.command, .option]), item("Part Below", #selector(paneDown), down, [.command, .option]), .separator(),
             item("Show or Hide Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]), .separator(),
         ] + (1...9).map { item("Tab \($0)", #selector(goto(_:)), String($0), tag: $0 - 1) })
+        add("Window", [
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:)), ""), item("Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]), .separator(),
+            item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), ""),
+        ])
+        add("Help", [item("Everything You Can Write in ⌘K", #selector(shortcuts), "?", .command), item("gmux on GitHub", #selector(openHome), "")])
+        NSApp.windowsMenu = main.item(withTitle: "Window")?.submenu ?? main.items.dropLast().last?.submenu
+        NSApp.helpMenu = main.items.last?.submenu
         NSApp.mainMenu = main
     }
 }

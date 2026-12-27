@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the real service on a private socket: persistence, then measurements.
-usage: tests/e2e.py [check|restart|measure]   (all by default)"""
-import fcntl, json, os, pty, select, signal, statistics, struct, subprocess, sys, tempfile, termios, time, tty
+usage: tests/e2e.py [check|restart|refresh|stress|measure]   (all by default)"""
+import fcntl, json, os, pty, re, select, signal, statistics, struct, subprocess, sys, tempfile, termios, time, tty
 
 BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../target/release/gmux")
 DIR = tempfile.mkdtemp(prefix="gmux-e2e-", dir="/tmp")
@@ -9,7 +9,7 @@ ENV = {**os.environ, "GMUX_SOCKET": DIR + "/s.sock", "TERM": "xterm-256color"}
 
 
 def gmux(*a):
-    r = subprocess.run([BIN, *a], env=ENV, capture_output=True, text=True, timeout=20)
+    r = subprocess.run([BIN, *a], env=ENV, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, (a, r.stderr)
     return r.stdout.strip("\n")
 
@@ -39,7 +39,7 @@ class Window:
 def wait(f, what, secs=10):
     end = time.time() + secs
     while not f():
-        assert time.time() < end, what
+        assert time.time() < end, what() if callable(what) else what
         time.sleep(0.02)
 
 
@@ -98,6 +98,19 @@ def check():
     w = Window([BIN, "attach", s])
     assert os.waitstatus_to_exitcode(os.waitpid(w.pid, 0)[1]) == 7
     print("ok  passes on the exit code")
+
+    s = gmux("new", "/bin/sh", "-c", "stty -echo; printf Password:; read x; stty echo; echo got ${#x}; sleep 9")
+    def secret(): return next(i for i in json.loads(gmux("ls", "--json")) if str(i["id"]) == s)["secret"]
+    wait(secret, "a password prompt not noticed", 3)
+    r = subprocess.run([BIN, "send", s, "ls"], env=ENV, capture_output=True, text=True)
+    assert r.returncode != 0 and "password" in r.stderr, r
+    gmux("send", s, "--force", "abc")
+    wait(lambda: "got 3" in gmux("text", s) and not secret(), "still secret", 3)
+    gmux("kill", s)
+    import ctypes
+    pid = service_pid()
+    assert ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid(pid) == pid, "permissions would go to whoever started it"
+    print("ok  notices passwords, and answers for its programs itself")
 
     # Spaces: variables, agents typed into a shell, splits, ending, coming back.
     def info(i):
@@ -174,7 +187,7 @@ def restart():
     # Stands in for Claude: a conversation on disk, then it waits.
     open(home + "/bin/claude", "w").write(f"""#!/bin/bash
 [ -n "$GMUX_FAKE" ] || GMUX_FAKE=1 exec -a claude /bin/bash "$0" "$@"
-echo "args: $*"; while [ $# -gt 0 ]; do [ "$1" = --resume ] && id=$2; shift; done; id=${{id:-{cid[:-2]}$((RANDOM % 90 + 10))}}
+echo "args: $*"; while [ $# -gt 0 ]; do [ "$1" = --resume ] && id=$2; shift; done; id=${{id:-{cid[:-6]}$(printf %06d $$)}}
 mkdir -p ~/.claude/sessions ~/.claude/projects/p; echo "{{\\"sessionId\\":\\"$id\\"}}" > ~/.claude/sessions/$$.json; echo x > ~/.claude/projects/p/$id.jsonl
 trap 'exit 143' TERM; while IFS= read -r l; do printf "$l"; done
 """)
@@ -257,7 +270,7 @@ trap 'exit 143' TERM; while IFS= read -r l; do printf "$l"; done
     assert "--resume" not in gmux("text", "two"), gmux("text", "two")
     stop()
     os.rename(DIR + "/away", DIR + "/a")
-    wait(lambda: f"--resume {before['one']['conversation']}" in gmux("text", "one"), gmux("text", "one"))
+    wait(lambda: f"--resume {before['one']['conversation']}" in gmux("text", "one"), lambda: (ls()["one"], gmux("text", "one")))
     r = subprocess.run([BIN, "new", "-C", DIR + "/nope"], env=ENV, capture_output=True, text=True)
     assert r.returncode == 1 and "is not there" in r.stderr, r
     os.remove(home + "/bin/claude")
@@ -271,7 +284,8 @@ trap 'exit 143' TERM; while IFS= read -r l; do printf "$l"; done
     old, ENV["GMUX_SOCKET"] = ENV["GMUX_SOCKET"], DIR + "/own/s.sock"
     s = gmux("new", "-n", "kept", "-C", DIR + "/c", "--", "/bin/sh", "-c", "sleep 99")
     pid = service_pid()
-    shutil.rmtree(DIR + "/own")
+    # In one step: the service puts things back at once.
+    os.rename(DIR + "/own", DIR + "/own-gone")
     wait(lambda: os.path.exists(DIR + "/own/s.sock"), "no new door")
     assert service_pid() == pid and "kept" in ls() and "deleted or moved" in watch()["problems"][0], watch()
     gmux("dismiss")
@@ -282,7 +296,7 @@ trap 'exit 143' TERM; while IFS= read -r l; do printf "$l"; done
     gmux("ls"); stop()
     open(DIR + "/own/s.layout.json", "w").write("{broken")
     open(DIR + "/own/s.sessions.json", "w").write("[1,")
-    assert "Precious" in gmux("spaces") and len(watch()["problems"]) == 3, watch()
+    assert "Precious" in gmux("spaces") and len(watch()["problems"]) == 4 and "kept" in ls(), watch()
     assert len(glob.glob(DIR + "/own/*damaged*")) == 2
     stop()
     ENV["GMUX_SOCKET"] = old
@@ -292,6 +306,139 @@ trap 'exit 143' TERM; while IFS= read -r l; do printf "$l"; done
     stop()
     assert not ls()
     print("ok  nothing comes back when that is off")
+
+
+# As much of Claude as an update depends on.
+CLAUDE = r"""#!/bin/bash
+[ -n "$GMUX_FAKE" ] || GMUX_FAKE=1 exec -a claude /bin/bash "$0" "$@"
+v=$(basename "$(readlink ~/.local/bin/claude)"); a="$*"
+while [ $# -gt 0 ]; do [ "$1" = --resume ] && id=$2; shift; done
+id=${id:-3dc2498f-64f6-40b3-8aad-$(printf %012d $$)}
+d=~/.claude/projects/$(pwd | sed 's/[^a-zA-Z0-9]/-/g'); mkdir -p ~/.claude/sessions "$d"
+note() { echo "{\"sessionId\":\"$id\",\"version\":\"$v\",\"status\":\"$1\",\"startedAt\":$(date +%s)000}" > ~/.claude/sessions/$$.json; }
+note idle; [ -s "$d/$id.jsonl" ] || echo '{"type":"permission-mode","permissionMode":"plan"}' > "$d/$id.jsonl"
+trap 'rm ~/.claude/sessions/$$.json; echo BYE; exit 143' TERM
+echo "v$v args: $a"; printf '\\033]7501;state=done\\007\n❯ '
+while IFS= read -r l; do case "$l" in busy) note shell;; watch) echo '{"type":"assistant","timestamp":"2099-01-01T00:00:00.000Z","message":{"content":[{"type":"tool_use","name":"Monitor"}]}}' >> "$d/$id.jsonl";; esac; echo "got $l"; printf '\n❯ '; done
+""".replace("\\\\", "\\")
+
+
+def refresh():
+    """A new version of Claude goes under the sessions that wait, unseen."""
+    home, script = DIR + "/fresh", CLAUDE
+    os.makedirs(home + "/.local/bin")
+    os.makedirs(home + "/v")
+    os.makedirs(DIR + "/p.q")
+    def install(v):
+        f = f"{home}/v/{v}"
+        open(f, "w").write(script)
+        os.chmod(f, 0o755)
+        os.utime(f, (time.time() - 99,) * 2)
+        os.symlink(f, home + "/new")
+        os.rename(home + "/new", home + "/.local/bin/claude")
+    install("2.0.9")
+    subprocess.run([BIN, "stop"], env=ENV)
+    ENV.update(HOME=home, PATH=home + "/.local/bin:/usr/bin:/bin:/usr/sbin")
+    ENV.pop("CLAUDE_CONFIG_DIR", None)
+    def ls(): return {i["name"]: i for i in json.loads(gmux("ls", "--json"))}
+    claude = home + "/.local/bin/claude"
+    # Straight, as the app does it, typed into a shell, and those that must be left alone.
+    alone = lambda n, *a: gmux("new", "-n", n, "-C", DIR + "/p.q", "--", *a)
+    for n, line in {"straight": "claude --model opus --permission-mode plan first words", "odd": "claude --worktree x", "job": "claude", "watching": "claude", "draft": "claude"}.items():
+        alone(n, *line.split())
+    for n, line in {"typed": "claude --verbose", "more": f"claude; touch {DIR}/next", "vars": "SOME=1 claude"}.items():
+        alone(n, "/bin/bash", "--norc", "-i")
+        gmux("send", n, line)
+    alone("script", "/bin/bash", "-c", f"claude; touch {DIR}/next")
+    wait(lambda: all("v2.0.9" in gmux("text", n) for n in ls()) and all(i["agent"] == "claude" and i["resumes"] for i in ls().values()), ls())
+    assert gmux("refresh") == "", "nothing newer yet"
+    gmux("send", "job", "busy")
+    gmux("send", "watching", "watch")
+    w, d = Window([BIN, "attach", "straight"]), Window([BIN, "attach", "draft"])
+    os.write(d.fd, b"half a thought")
+    d.until(b"half a thought")
+    w.until("❯".encode())
+    install("2.0.10")
+    time.sleep(3.2)
+    before, seen = ls(), len(w.seen)
+    p = subprocess.Popen([BIN, "refresh"], env=ENV, stdout=subprocess.PIPE, text=True)
+    wait(lambda: not os.path.exists(f"{home}/.claude/sessions/{0}") and "v2.0.10" in gmux("text", "straight") or time.sleep(0.01), "no new one", 15)
+    os.write(w.fd, b"meanwhile\r")
+    said = dict(l.split(": ", 1) for l in p.communicate(timeout=60)[0].splitlines())
+    assert said["straight"] == said["typed"] == "now 2.0.10", said
+    assert "background" in said["job"] and "watches" in said["watching"] and "not sent" in said["draft"] and "repeated" in said["odd"], said
+    assert all("something else when it ends" in said[n] for n in ("more", "vars", "script")) and not os.path.exists(DIR + "/next"), said
+    w.until(b"got meanwhile")
+    new = w.seen[seen:]
+    # The end of the first picture may still have been on its way.
+    old, reset, _ = new.partition(b"\x1bc")
+    assert reset and not re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", old).strip() and b"BYE" not in new, new[:300]
+    t = gmux("text", "straight")
+    assert "args: --model opus --permission-mode plan --settings" in t and "first words" not in t, t
+    assert "args: --verbose --settings" in gmux("text", "typed"), gmux("text", "typed")
+    now = ls()
+    assert all(now[n]["state"] == before[n]["state"] and now[n]["since"] == before[n]["since"] for n in ("typed", "odd", "draft")), (before, now)
+    assert all("v2.0.9" in gmux("text", n) for n in ("odd", "job", "watching", "draft", "more", "vars", "script"))
+    print("ok  a new version goes under those that wait; the picture stands still and no key is lost")
+    w.close()
+    d.close()
+    # One that cannot start must not take the conversation with it silently.
+    install("2.0.11")
+    open(home + "/v/2.0.11", "w").write("#!/bin/bash\necho broken; exit 3\n")
+    os.utime(home + "/v/2.0.11", (time.time() - 99,) * 2)
+    said = gmux("refresh")
+    assert "typed: Claude in typed did not come back" in said and "claude --resume" in said, said
+    print("ok  one that does not start is reported, with the way back")
+
+
+def stress(secs=8):
+    """Everything at the same time for a few seconds: it must never stand still."""
+    import socket, struct
+    for i in range(4):
+        gmux("new", "-n", f"s{i}", "-C", "/tmp", "--", "/bin/bash", "--norc", "-i")
+    ids = [str(i["id"]) for i in json.loads(gmux("ls", "--json"))]
+    # Straight to the socket: starting the program each time is a hundred times slower.
+    def again(*steps):
+        c = socket.socket(socket.AF_UNIX)
+        c.settimeout(5)
+        c.connect(ENV["GMUX_SOCKET"])
+        end, k = time.time() + secs, 0
+        def exactly(n):
+            b = b""
+            while len(b) < n: b += c.recv(n - len(b))
+            return b
+        while time.time() < end:
+            for a in steps:
+                body = json.dumps(a).replace("#", str(k)).encode()
+                c.sendall(struct.pack("<BI", 1, len(body)) + body)
+                exactly(struct.unpack("<BI", exactly(5))[1])
+                k += 1
+        return k
+    size = {"cols": 80, "rows": 24, "width": 0, "height": 0}
+    new = {"do": "new", "name": "x", "command": ["/bin/sh", "-c", "exit 3"], "cwd": "/tmp", "env": {}, "size": size, "hold": True}
+    jobs = [[{"do": "rename", "session": i, "name": ""}, {"do": "rename", "session": i, "name": "n#"}] for i in ids]
+    jobs += [[{"do": "list"}]] * 3 + [[{"do": "text", "session": ids[0]}], [{"do": "refresh"}], [{"do": "send", "session": ids[1], "text": "cd /; cd /tmp", "enter": True}],
+        [new, {"do": "kill", "sessions": ["x"]}], [{"do": "seen", "session": ids[2]}, {"do": "rename", "session": "n1", "name": "s1"}]]
+    r, w = os.pipe()
+    for a in jobs:
+        if os.fork() == 0:
+            try: os.write(w, f"{again(*a)}\n".encode())
+            except BaseException as e: os.write(w, f"{type(e).__name__} {e} at {json.dumps(a)[:90]}\n".encode())
+            finally: os._exit(0)
+    os.close(w)
+    for _ in jobs: os.wait()
+    said = os.read(r, 65536).decode().splitlines()
+    bad = [x for x in said if not x.isdigit()]
+    if bad: subprocess.run(["sample", str(service_pid()), "1", "-mayDie", "-file", "/tmp/gmux-stuck.txt"], capture_output=True)
+    assert not bad, f"stands still, see /tmp/gmux-stuck.txt: {bad}"
+    pid = service_pid()
+    os.kill(pid, signal.SIGTERM)
+    def gone():
+        try: os.kill(pid, 0)
+        except ProcessLookupError: return True
+    wait(gone, "does not end")
+    gmux("kill", "--all")
+    print(f"ok  {sum(map(int, said))} things at the same time, and still answers")
 
 
 def latency(argv, n=1500):
@@ -364,11 +511,11 @@ def measure():
 
 
 if __name__ == "__main__":
-    what = sys.argv[1:] or ["check", "restart", "measure"]
+    what = sys.argv[1:] or ["check", "restart", "refresh", "stress", "measure"]
     try:
         gmux("ls")
         for w in what:
-            {"check": check, "restart": restart, "measure": measure}[w]()
+            {"check": check, "restart": restart, "refresh": refresh, "stress": stress, "measure": measure}[w]()
     finally:
         try:
             os.kill(service_pid(), signal.SIGTERM)

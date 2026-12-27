@@ -48,6 +48,7 @@ extension Controller {
     static let features: [(String, String, String)] = [
         ("resume", "Reopen sessions after a restart", "agents in their conversations, shells in their folders"),
         ("carry_on", "Continue interrupted work by itself", "tells agents that were cut off by a restart to go on"),
+        ("fresh", "Update Claude in the background", "sessions that wait get the new version, in their conversation"),
         ("notify", "Notifications", "while gmux is not in front"),
         ("git", "Branch and changed files", "in the title and in splits"),
         ("update", "Update by itself", "at once while the window is closed, otherwise when you say so"),
@@ -97,6 +98,7 @@ extension Controller {
         c += [
             Command("sidebar.left", "Show or Hide Sidebar", "⌃⌘S") { NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil) },
             Command("pencil.and.outline", "Name and Colour…", "⌘R", also: "rename title color session split group space tab") { self.nameIt() },
+            Command("arrow.triangle.2.circlepath", "Update Claude in Sessions That Wait", also: "restart version upgrade refresh") { self.freshen() },
             Command("gearshape", "Settings…", "⌘,", also: "options features preferences on off", page: settingsPage()),
             updater.ready.map { Command("arrow.down.circle.fill", "Restart gmux to Update to \($0.version)", also: "upgrade install") { self.updateNow() } } ?? Command("arrow.down.circle", "Check for Updates…", also: "version upgrade") { self.checkForUpdates() },
             Command("questionmark.circle", "Commands You Can Write", also: "help verbs", page: Page("Commands") { self.help($0) }),

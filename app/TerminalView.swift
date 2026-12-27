@@ -37,7 +37,8 @@ final class TerminalView: NSView, NSTextInputClient {
             }
         }
         resized()
-        updateTrackingAreas()
+        // Follows the visible part by itself.
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .inVisibleRect, .activeInKeyWindow], owner: self))
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -73,6 +74,27 @@ final class TerminalView: NSView, NSTextInputClient {
         if let surface { ghostty_surface_set_occlusion(surface, on) }
     }
 
+    /// As if pasted.
+    func write(_ text: String) {
+        if let surface { text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) } }
+    }
+
+    // MARK: for VoiceOver
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    override func accessibilityLabel() -> String? { controller.session(session).map { "Terminal, \($0.name)" } ?? "Terminal" }
+    /// What is on the screen, only made when something asks for it.
+    override func accessibilityValue() -> Any? {
+        guard let surface else { return nil }
+        let all = ghostty_selection_s(top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+                                      bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0), rectangle: false)
+        var t = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, all, &t) else { return nil }
+        defer { ghostty_surface_free_text(surface, &t) }
+        return String(decoding: UnsafeRawBufferPointer(start: t.text, count: Int(t.text_len)), as: UTF8.self)
+    }
+
     // MARK: size and focus
 
     private func resized() {
@@ -99,6 +121,11 @@ final class TerminalView: NSView, NSTextInputClient {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        moved()
+    }
+
+    /// To a window, or with it to another display: each has its own pace.
+    func moved() {
         if let surface, let id = window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 {
             ghostty_surface_set_display_id(surface, id)
         }
@@ -300,11 +327,6 @@ final class TerminalView: NSView, NSTextInputClient {
     }
 
     // MARK: mouse
-
-    override func updateTrackingAreas() {
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .inVisibleRect, .activeInKeyWindow], owner: self))
-    }
 
     private func button(_ e: NSEvent, _ state: ghostty_input_mouse_state_e, _ b: ghostty_input_mouse_button_e) {
         guard let surface else { return }

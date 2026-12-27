@@ -21,6 +21,11 @@ final class Updater {
     /// Started again after an update while the window was closed.
     static let background = CommandLine.arguments.contains("--background")
 
+    /// Where the app goes that was replaced. macOS checks a running program
+    /// against its file, and refuses it everything once that is gone; so it
+    /// stays for as long as a service from it runs.
+    static let kept = URL(fileURLWithPath: (Service.socketPath as NSString).deletingLastPathComponent + "/replaced")
+
     /// A checked copy, waiting to take the place of this one.
     private(set) var ready: (version: String, app: URL)?
     var onReady: () -> Void = {}
@@ -47,8 +52,9 @@ final class Updater {
             DispatchQueue.main.async {
                 if case .success(let new?) = r {
                     self.ready = new
-                    self.onReady()
                 }
+                // Also one that still waits from an earlier time.
+                if self.ready != nil { self.onReady() }
                 done(r.map { _ in self.ready?.version })
             }
         }
@@ -154,17 +160,17 @@ final class Updater {
         ready = nil
         let me = Bundle.main.bundleURL
         guard (try? Updater.check(r.app)) != nil, renamex_np(r.app.path, me.path, UInt32(RENAME_SWAP)) == 0 else { return false }
-        try? FileManager.default.removeItem(at: r.app.deletingLastPathComponent())
+        let to = Updater.kept.appendingPathComponent("\(Updater.version)-\(getpid())")
+        try? FileManager.default.createDirectory(at: Updater.kept, withIntermediateDirectories: true)
+        // On another disk it cannot be moved in one step, and stays where it is.
+        if rename(r.app.deletingLastPathComponent().path, to.path) != 0 { NSLog("gmux update: the replaced app stays in %@", r.app.path) }
         return true
     }
 
     /// Sessions belong to the service and do not notice.
     func restart(background: Bool) {
         guard install() else {
-            let a = NSAlert()
-            a.messageText = "gmux could not be updated"
-            a.informativeText = "Nothing was changed. It will be tried again later."
-            if !background { a.runModal() }
+            if !background { tell("gmux could not be updated", "Nothing was changed. It will be tried again later.") }
             return onReady()
         }
         let p = Process()
@@ -196,23 +202,10 @@ extension Controller {
 
     @objc func checkForUpdates() {
         updater.look { [self] r in
-            let a = NSAlert()
-            NSApp.activate()
             switch r {
-            case .success(let v?):
-                a.messageText = "gmux \(v) is ready"
-                a.informativeText = "The app restarts in a moment. Your sessions keep running."
-                a.addButton(withTitle: "Restart gmux")
-                a.addButton(withTitle: "Later")
-                if a.runModal() == .alertFirstButtonReturn { updateNow() }
-            case .success(nil):
-                a.messageText = "gmux is up to date"
-                a.informativeText = "Version \(Updater.version)"
-                a.runModal()
-            case .failure(let e):
-                a.messageText = "Could not check for updates"
-                a.informativeText = e.localizedDescription
-                a.runModal()
+            case .success(let v?): tell("gmux \(v) is ready", "The app restarts in a moment. Your sessions keep running.", "Restart gmux") { [self] in updateNow() }
+            case .success(nil): tell("gmux is up to date", "Version \(Updater.version)")
+            case .failure(let e): tell("Could not check for updates", e.localizedDescription)
             }
         }
     }

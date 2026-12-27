@@ -55,6 +55,7 @@ final class StateView: NSView {
     static var animates = true
     private(set) var look = Look()
     private let small: Bool
+    private var moving = true
     private let halo = CALayer(), disc = CALayer(), ring = CAShapeLayer(), track = CAShapeLayer()
 
     init(small: Bool = false) {
@@ -104,12 +105,15 @@ final class StateView: NSView {
     }
 
     func set(_ new: Look) {
-        guard new != look else { return }
+        let moves = StateView.animates && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // Also when moving things were just switched on or off.
+        guard new != look || moves != moving else { return }
         let was = look
+        moving = moves
         look = new
         setAccessibilityLabel(new.doing == .idle ? (new.muted ? "muted" : new.busy ? "running" : "") : new.doing.words + (new.muted ? ", muted" : ""))
         layoutSubtreeIfNeeded()
-        let d = new.doing, moves = StateView.animates && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let d = new.doing
         CATransaction.begin()
         CATransaction.setAnimationDuration(moves ? 0.25 : 0)
         let turning = d == .working || (d == .idle && new.busy)
@@ -136,6 +140,8 @@ final class StateView: NSView {
             a.duration = 1
             a.repeatCount = .infinity
             a.isRemovedOnCompletion = false
+            // Smooth enough; at the display's full rate it would keep the whole Mac drawing.
+            a.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
             ring.add(a, forKey: "turn")
         }
         if d.blocked, !new.muted {
@@ -146,6 +152,7 @@ final class StateView: NSView {
             g.timingFunction = CAMediaTimingFunction(name: .easeOut)
             g.repeatCount = .infinity
             g.isRemovedOnCompletion = false
+            g.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 20)
             halo.add(g, forKey: "pulse")
         }
         if d.needs, was.doing != d {
@@ -201,47 +208,6 @@ final class Gauge: NSView {
         CATransaction.setAnimationDuration(StateView.animates ? 0.4 : 0)
         bar.frame = NSRect(x: 1, y: 1, width: max((bounds.width - 2) * CGFloat(value) / 100, 3), height: 3)
         CATransaction.commit()
-    }
-}
-
-/// Right in the title bar: the session in use, in its agent's own numbers.
-final class Header: NSTitlebarAccessoryViewController {
-    private let row = NSStackView()
-    private var gauges: [Gauge] = []
-
-    init() {
-        super.init(nibName: nil, bundle: nil)
-        layoutAttribute = .right
-        row.spacing = 14
-        row.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 14)
-        row.frame = NSRect(x: 0, y: 0, width: 10, height: 36)
-        view = row
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func set(_ s: Session?, _ l: Layout) {
-        var all: [(String, Int, String)] = []
-        if let s, s.kind != .shell {
-            let who = s.kind.title + ((s.model ?? "").isEmpty ? "" : " · " + s.model!)
-            if l.on("context"), let c = s.context { all.append(("Context", c, "\(who): \(c)% of the context is used")) }
-            let now = Date().timeIntervalSince1970
-            if l.on("limits") {
-                // A window that has started over since is not worth showing.
-                for x in s.limits ?? [] where x.resets == 0 || Double(x.resets) > now {
-                    let when = x.resets == 0 ? "" : ", starts over " + RelativeDateTimeFormatter().localizedString(for: Date(timeIntervalSince1970: Double(x.resets)), relativeTo: Date())
-                    all.append((x.label, x.used, "\(s.kind.title): \(x.used)% of the \(x.label) limit is used\(when)"))
-                }
-            }
-        }
-        while gauges.count > all.count { gauges.removeLast().removeFromSuperview() }
-        while gauges.count < all.count {
-            gauges.append(Gauge())
-            row.addArrangedSubview(gauges.last!)
-        }
-        for (g, a) in zip(gauges, all) { g.set(a.0, a.1, a.2) }
-        let w = max(row.fittingSize.width, 1)
-        if row.frame.width != w { row.setFrameSize(NSSize(width: w, height: 36)) }
     }
 }
 

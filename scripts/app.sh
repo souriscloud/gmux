@@ -26,6 +26,6 @@ rsync -a --delete .deps/kit/share/ghostty .deps/kit/share/terminfo "$APP/Content
 cp .deps/ghostty/LICENSE "$APP/Contents/Resources/ghostty-LICENSE.txt"
 # SIGN: a Developer ID for a release, nobody for a build to try.
 if [ -n "$SIGN" ]; then set -- --timestamp --options runtime --entitlements app/gmux.entitlements; else set --; fi
-codesign --force --sign "${SIGN:--}" "$@" --identifier cloud.souris.gmux.service "$APP/Contents/MacOS/gmux"
+codesign --force --sign "${SIGN:--}" "$@" --identifier cloud.souris.gmux "$APP/Contents/MacOS/gmux"
 codesign --force --sign "${SIGN:--}" "$@" "$APP"
 echo "built $APP"

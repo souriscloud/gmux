@@ -68,6 +68,9 @@ pub enum Request {
     Find { text: String },
     /// The person has read what went wrong.
     Dismiss,
+    /// Puts the installed version of Claude under every session that can take
+    /// it now, and says what became of each.
+    Refresh,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -78,6 +81,9 @@ pub struct Info {
     pub cwd: String,
     pub pid: i32,
     pub attached: bool,
+    /// It asks for a password: what is typed is not shown.
+    #[serde(default)]
+    pub secret: bool,
     /// Wants someone, and is not muted.
     pub attention: bool,
     #[serde(default)]
@@ -172,4 +178,11 @@ pub fn read_frame(r: &mut impl Read, body: &mut Vec<u8>) -> io::Result<Option<u8
     body.resize(len, 0);
     r.read_exact(body)?;
     Ok(Some(head[0]))
+}
+
+impl Size {
+    /// Memory for a screen is taken by its size, whoever asks for it.
+    pub fn sane(self) -> Size {
+        Size { cols: self.cols.clamp(1, 1000), rows: self.rows.clamp(1, 500), ..self }
+    }
 }

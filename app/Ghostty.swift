@@ -6,6 +6,8 @@ final class Ghostty {
     static let shared = Ghostty()
     private(set) var app: ghostty_app_t!
     private var config: ghostty_config_t!
+    /// The settings as they apply now.
+    private var seen: ghostty_config_t?
     /// Ghostty actions the window handles (new tab, go to tab, …).
     /// Search in a terminal: asked for, how many, which one.
     var onSearch: (TerminalView, Int?, Int?) -> Void = { _, _, _ in }
@@ -17,7 +19,7 @@ final class Ghostty {
         config = ghostty_config_new()
         ghostty_config_load_default_files(config)
         ghostty_config_load_recursive_files(config)
-        // Ours last. `direct:` skips login and a shell for every terminal; the
+        // Ours last. `direct:` skips a shell for every terminal; the
         // session to show is in GMUX_ATTACH.
         let ours = NSTemporaryDirectory() + "gmux-ghostty.conf"
         let text = """
@@ -25,6 +27,7 @@ final class Ghostty {
         shell-integration = none
         wait-after-command = false
         confirm-close-surface = false
+        abnormal-command-exit-runtime = 0
         """
         try? text.write(toFile: ours, atomically: true, encoding: .utf8)
         ghostty_config_load_file(config, ours)
@@ -37,14 +40,14 @@ final class Ghostty {
         rt.read_clipboard_cb = { user, _, state, mimes, count, _ in
             guard let view = Ghostty.view(user), let surface = view.surface else { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
             let wants = (0..<count).contains { i in mimes?[i].map { String(cString: $0).hasPrefix("text/plain") } ?? false }
-            guard wants, let s = NSPasteboard.general.string(forType: .string) else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
+            guard wants, let s = Ghostty.paths(.general) ?? NSPasteboard.general.string(forType: .string) else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
             Ghostty.complete(surface, s, state, confirmed: false)
             return GHOSTTY_CLIPBOARD_READ_STARTED
         }
         rt.confirm_read_clipboard_cb = { user, confirm, state, request in
             guard let view = Ghostty.view(user), let surface = view.surface else { return }
             // Only a paste the person made themselves; programs may not read the clipboard yet.
-            guard request == GHOSTTY_CLIPBOARD_REQUEST_PASTE, let s = NSPasteboard.general.string(forType: .string) else {
+            guard request == GHOSTTY_CLIPBOARD_REQUEST_PASTE, let s = Ghostty.paths(.general) ?? NSPasteboard.general.string(forType: .string) else {
                 return ghostty_surface_deny_clipboard_request(surface, state)
             }
             let ask = NSAlert()
@@ -52,7 +55,10 @@ final class Ghostty {
             ask.informativeText = "It could run commands:\n\n" + s.prefix(500)
             ask.addButton(withTitle: "Paste")
             ask.addButton(withTitle: "Cancel")
-            if ask.runModal() == .alertFirstButtonReturn {
+            let yes = ask.runModal() == .alertFirstButtonReturn
+            // Its session may have ended while this was asked.
+            guard view.surface == surface else { return }
+            if yes {
                 Ghostty.complete(surface, s, state, confirmed: true)
             } else {
                 ghostty_surface_deny_clipboard_request(surface, state)
@@ -74,15 +80,36 @@ final class Ghostty {
         if app == nil { fatalError("ghostty_app_new") }
     }
 
+    /// The window is always dark, so of a theme with two sides the dark one.
+    /// Before anything asks for a colour; not in `init`, as this calls back.
+    func darken() { ghostty_app_set_color_scheme(app, GHOSTTY_COLOR_SCHEME_DARK) }
+
     /// As in the person's Ghostty config, see-through if that is.
     private(set) lazy var background: NSColor = {
         let c: ghostty_config_color_s = value("background", ghostty_config_color_s()), opacity: Double = value("background-opacity", 1.0)
         return NSColor(red: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: opacity)
     }()
 
+    /// Behind white text, whatever the terminals look like.
+    private(set) lazy var dark: NSColor = {
+        let b = background
+        return 0.3 * b.redComponent + 0.59 * b.greenComponent + 0.11 * b.blueComponent < 0.5 ? b : NSColor(white: 0.13, alpha: 1)
+    }()
+
+    /// Files on a pasteboard as a shell wants to read them.
+    static func paths(_ p: NSPasteboard) -> String? {
+        guard let all = p.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !all.isEmpty else { return nil }
+        let names = all.map(\.path)
+        guard names.allSatisfy({ $0.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7f } }) else { return nil }
+        return names.map { n in n.reduce(into: "") { r, c in
+            if " \\()[]{}<>\"'`!#$&;|*?~".contains(c) { r.append("\\") }
+            r.append(c)
+        } }.joined(separator: " ")
+    }
+
     func value<T>(_ key: String, _ initial: T) -> T {
         var v = initial
-        _ = ghostty_config_get(config, &v, key, UInt(key.utf8.count))
+        _ = ghostty_config_get(seen ?? config, &v, key, UInt(key.utf8.count))
         return v
     }
 
@@ -107,6 +134,15 @@ final class Ghostty {
     }
 
     private static func action(_ target: ghostty_target_s, _ action: ghostty_action_s) -> Bool {
+        if action.tag == GHOSTTY_ACTION_RELOAD_CONFIG, action.action.reload_config.soft {
+            // The same settings, seen for another colour scheme.
+            if target.tag == GHOSTTY_TARGET_SURFACE { ghostty_surface_update_config(target.target.surface, shared.config) } else { ghostty_app_update_config(shared.app, shared.config) }
+            return true
+        }
+        if action.tag == GHOSTTY_ACTION_CONFIG_CHANGE {
+            if target.tag == GHOSTTY_TARGET_APP, let c = ghostty_config_clone(action.action.config_change.config) { shared.seen = c }
+            return true
+        }
         if action.tag == GHOSTTY_ACTION_MOUSE_SHAPE {
             (action.action.mouse_shape == GHOSTTY_MOUSE_SHAPE_TEXT ? NSCursor.iBeam : action.action.mouse_shape == GHOSTTY_MOUSE_SHAPE_POINTER ? .pointingHand : .arrow).set()
             return true

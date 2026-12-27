@@ -2,9 +2,11 @@
 //! file descriptors, so an idle service uses no CPU at all.
 
 use crate::agents::{self, by_name as agent, Homes, Saved};
+use crate::fresh;
 use crate::git;
 use crate::layout::{Layout, Place};
 use crate::meter::{self, Limit, Meter};
+use crate::pipe::{self, Watcher, Window};
 use crate::proto::*;
 use crate::status::{Record, State as Doing, Status};
 use crate::vt::{Effects, Step, Terminal};
@@ -18,7 +20,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,8 +32,13 @@ pub fn socket_path() -> PathBuf {
 }
 
 /// A thread that failed while it held a lock must not take the rest with it.
-trait Guard<T> {
+pub trait Guard<T> {
     fn guard(&self) -> MutexGuard<'_, T>;
+    /// A copy, with the lock given back at once. Inside a larger expression
+    /// `guard()` can hold it for longer than it looks.
+    fn get(&self) -> T where T: Clone {
+        self.guard().clone()
+    }
 }
 
 impl<T> Guard<T> for Mutex<T> {
@@ -46,10 +53,15 @@ struct Session {
     /// Where its program is now.
     cwd: Mutex<String>,
     program: String,
+    /// All its variables, to start its program again.
+    env: BTreeMap<String, String>,
+    size: Mutex<Size>,
     pid: AtomicI32,
     pty: File,
     flags: Arc<Flags>,
     screen: Mutex<Screen>,
+    /// What of it the others see, so that no list has to wait for a terminal.
+    face: Mutex<Face>,
     started: SystemTime,
     homes: Homes,
     /// Of the agent that runs, or ran last; with the file for Codex.
@@ -64,28 +76,77 @@ struct Session {
     was: Mutex<Option<Saved>>,
     /// Ended from outside, as in a shutdown; it is still worth opening again.
     lost: AtomicBool,
+    /// It did not even start; its conversation is still worth opening.
+    failed: AtomicBool,
     git: Mutex<(String, u32)>,
-    /// Git runs, and should once more.
-    asking: Mutex<(bool, bool)>,
+    secret: AtomicBool,
     meter: Mutex<Meter>,
     hold: bool,
+    /// Of the agent, for the next start.
+    options: Mutex<Vec<String>>,
+    /// There are more of them, which are not kept.
+    partial: AtomicBool,
+    /// The agent runs by itself: nothing in the shell waits for its end.
+    alone: AtomicBool,
+    /// What was started with the session has not ended yet.
+    first: AtomicBool,
+    /// When someone last wrote, and whether it may still stand there unsent.
+    wrote: Mutex<(Option<Instant>, Draft)>,
+    renewal: Mutex<Renewal>,
     /// The program is gone; true once the session may go too.
     over: AtomicBool,
     leave: (Mutex<bool>, Condvar),
 }
 
+/// What was written to an agent and may still stand in its field.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Draft {
+    #[default]
+    None,
+    Open,
+    /// Return was pressed; gone once it works.
+    Sent,
+}
+
+/// While the agent is replaced the picture stands still.
+#[derive(Default)]
+struct Renewal {
+    /// What was known before.
+    status: Option<Status>,
+    /// What the terminal runs when its program has ended.
+    next: Option<(Vec<String>, String)>,
+    /// Typed meanwhile, as long as `holds`.
+    held: Vec<u8>,
+    holds: bool,
+    /// The version last tried; once is enough.
+    tried: String,
+}
+
 #[derive(Default)]
 struct Flags {
+    /// The windows are not told what happens, see `Renewal`.
+    still: AtomicBool,
+    /// Counts the pieces of output.
+    said: AtomicU64,
     attached: AtomicBool,
     /// An agent is in front.
     agent: AtomicBool,
     status: Mutex<Status>,
 }
 
+#[derive(Clone, Default)]
+struct Face {
+    title: String,
+    now: Record,
+    since: u64,
+    front: String,
+}
+
 struct Screen {
     vt: Terminal,
     /// The one window that shows this session.
-    client: Option<UnixStream>,
+    client: Option<Arc<Window>>,
+    links: Links,
     /// Counts attaches, so a window that was replaced knows it.
     turn: u64,
     title: String,
@@ -107,13 +168,17 @@ struct Front {
 struct State {
     next: u32,
     sessions: BTreeMap<u32, Arc<Session>>,
-    watchers: Vec<UnixStream>,
+    watchers: Vec<Arc<Watcher>>,
     last: Option<World>,
     layout: Layout,
     /// By agent and account.
     limits: BTreeMap<(String, PathBuf), Vec<Limit>>,
     problems: Vec<String>,
     saved: Vec<Saved>,
+    /// Could not be opened this time; kept for the next.
+    unopened: Vec<Saved>,
+    /// Until all are open again the files stay as they are: they are complete.
+    restoring: bool,
     closing: bool,
 }
 
@@ -122,7 +187,7 @@ fn state() -> MutexGuard<'static, State> {
     let new = || {
         Mutex::new(State {
             next: 0, sessions: BTreeMap::new(), watchers: Vec::new(), last: None, layout: Layout::new(), limits: BTreeMap::new(),
-            problems: Vec::new(), saved: Vec::new(), closing: false,
+            problems: Vec::new(), saved: Vec::new(), unopened: Vec::new(), restoring: false, closing: false,
         })
     };
     S.get_or_init(new).guard()
@@ -139,6 +204,9 @@ fn save(name: &str, what: &impl serde::Serialize) {
         // Only what can be read back replaces the last good one.
         let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
         f.write_all(&serde_json::to_vec_pretty(what)?)?;
+        // On the disk before the name points to it, should the power go.
+        const F_BARRIERFSYNC: libc::c_int = 85;
+        unsafe { libc::fcntl(f.as_raw_fd(), F_BARRIERFSYNC) };
         fs::rename(new, file(name))
     };
     if let Err(e) = write() {
@@ -179,7 +247,15 @@ fn load<T>(name: &str, read: impl Fn(&str) -> Result<T, String>) -> Option<T> {
 
 /// Spaces as they were, and the sessions that were open.
 fn restore() {
-    let saved: Vec<Saved> = load("sessions.json", |t| serde_json::from_str(t).map_err(|e| e.to_string())).unwrap_or_default();
+    let read = |t: &str| serde_json::from_str::<Vec<Saved>>(t).map_err(|e| e.to_string());
+    let there = file("sessions.json").exists();
+    let saved = load("sessions.json", read).inspect(|s| save("sessions.backup.json", s));
+    let saved = saved.or_else(|| {
+        let old = there.then(|| load("sessions.backup.json", read)).flatten()?;
+        problem("The list of your sessions was damaged. These are the ones from when gmux last started.".into());
+        Some(old)
+    });
+    let saved = saved.unwrap_or_default();
     let mut ids: HashSet<u32> = saved.iter().map(|s| s.id).collect();
     let read = |t: &str| Layout::load(t, &ids);
     let there = file("layout.json").exists();
@@ -194,6 +270,7 @@ fn restore() {
     }
     {
         let mut st = state();
+        st.restoring = true;
         st.layout = layout;
         st.next = ids.iter().copied().max().unwrap_or(0);
         if ids.is_empty() {
@@ -207,7 +284,9 @@ fn restore() {
             continue;       // the same number twice
         }
         let what = if s.name.is_empty() { s.cwd.clone() } else { s.name.clone() };
+        let back = s.clone();
         if let Err(e) = reopen(s, n) {
+            state().unopened.push(back);
             problem(format!("{what} could not be opened again: {e}"));
         }
     }
@@ -215,6 +294,8 @@ fn restore() {
     let mut st = state();
     let alive = st.sessions.keys().copied().collect();
     st.layout.keep(&alive);
+    // Now it is all there, and gets written.
+    (st.restoring, st.last) = (false, None);
 }
 
 fn save_unlocked(st: MutexGuard<State>, name: &str) {
@@ -239,7 +320,7 @@ fn reopen(s: Saved, nth: usize) -> Result<(), String> {
     let homes = Homes::new(&env);
     let size = Size { cols: 120, rows: 36, width: 0, height: 0 };
     let new = |cwd: String, command, conversation: String, problem| {
-        create(New { id: Some(s.id), name: Some(s.name.clone()), command, cwd, env: env.clone(), size, place: place.clone(), hold: !s.agent.is_empty() && !s.shell, plain: s.shell || s.agent.is_empty(), conversation, was: (s.shell && !s.agent.is_empty()).then(|| s.clone()), problem })
+        create(New { id: Some(s.id), name: Some(s.name.clone()), command, cwd, env: env.clone(), size, place: place.clone(), hold: !s.agent.is_empty() && !s.shell, plain: s.shell || s.agent.is_empty(), conversation, options: s.options.clone(), was: (s.shell && !s.agent.is_empty()).then(|| s.clone()), problem })
     };
     if !PathBuf::from(&s.cwd).is_dir() {
         // Elsewhere the agent would work on the wrong files.
@@ -255,11 +336,14 @@ fn reopen(s: Saved, nth: usize) -> Result<(), String> {
     let carry_on = known && s.working && l.on("carry_on");
     let settings = (s.agent == "claude" && l.on("claude_meter")).then(|| meter::claude_settings(&homes.claude, socket_path().parent().unwrap_or("/".as_ref())).ok()).flatten();
     let conversation = if known { s.conversation.clone() } else { String::new() };
-    let mut command = agents::command(&s.agent, &conversation, carry_on, settings.as_deref()).map_err(|e| e.to_string())?;
+    let past = fresh::transcript(&homes.claude, &conversation).filter(|_| s.agent == "claude").map(|f| fresh::past(&f, "")).unwrap_or_default();
+    let options = fresh::adjusted(&s.options, &past, &Meter::default()).unwrap_or_else(|| s.options.clone());
+    if s.partial && s.agent == "claude" {
+        problem(format!("{} was started with options that gmux does not keep, and came back without them. Look before you rely on one that restricts it.", if s.name.is_empty() { &s.cwd } else { &s.name }));
+    }
+    let mut command = agents::command(&s.agent, &conversation, &options, carry_on, settings.as_deref()).map_err(|e| e.to_string())?;
     if s.shell && !s.agent.is_empty() {
-        let sh = meter::quoted(command[0].as_ref());
-        let line = command.pop().unwrap_or_default();
-        command.push(format!("{line}; exec {sh} -l"));
+        then_shell(&mut command);
     }
     if nth > 0 {
         // Not a dozen agents in the same moment.
@@ -275,8 +359,15 @@ fn reopen(s: Saved, nth: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The name a process was started under: `claude`, `cursor-agent`, `vim`.
-fn process_name(pid: i32) -> Option<String> {
+/// A shell to go on in when the agent ends.
+fn then_shell(command: &mut Vec<String>) {
+    let sh = meter::quoted(command[0].as_ref());
+    let line = command.pop().unwrap_or_default();
+    command.push(format!("{line}; exec {sh} -l"));
+}
+
+/// What a process was started with.
+fn arguments(pid: i32) -> Option<Vec<String>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut buf = vec![0u8; 256 << 10];
     let mut len = buf.len();
@@ -284,11 +375,16 @@ fn process_name(pid: i32) -> Option<String> {
         return None;
     }
     // Number of arguments, path of the program, padding, then the arguments.
+    let count = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
     let rest = &buf[4..len];
     let path = rest.iter().position(|b| *b == 0)?;
     let args = rest[path..].iter().position(|b| *b != 0)? + path;
-    let arg = String::from_utf8_lossy(rest[args..].split(|b| *b == 0).next()?);
-    Some(arg.trim_start_matches('-').rsplit('/').next()?.to_string())
+    Some(rest[args..].split(|b| *b == 0).take(count).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+}
+
+/// The name a process was started under: `claude`, `cursor-agent`, `vim`.
+fn process_name(pid: i32) -> Option<String> {
+    Some(arguments(pid)?.first()?.trim_start_matches('-').rsplit('/').next()?.to_string())
 }
 
 /// Answers the program's queries while no window is attached (an attached
@@ -301,16 +397,11 @@ struct Answers {
 impl Effects for Answers {
     fn reply(&mut self, bytes: &[u8]) {
         // Except for this one, which Ghostty's window leaves unanswered.
-        if self.flags.attached.load(Relaxed) && !bytes.starts_with(b"\x1b]7501;") {
+        if self.flags.attached.load(Relaxed) && !self.flags.still.load(Relaxed) && !bytes.starts_with(b"\x1b]7501;") {
             return;
         }
-        // Never block here: the program may not be reading.
-        let mut p = libc::pollfd { fd: self.pty, events: libc::POLLOUT, revents: 0 };
-        unsafe {
-            if libc::poll(&mut p, 1, 0) == 1 && p.revents & libc::POLLOUT != 0 {
-                libc::write(self.pty, bytes.as_ptr() as _, bytes.len());
-            }
-        }
+        // Does not wait: the program may not be reading.
+        unsafe { libc::write(self.pty, bytes.as_ptr() as _, bytes.len()) };
     }
 
     fn bell(&mut self) {
@@ -343,6 +434,46 @@ impl Effects for Answers {
     }
 }
 
+/// The engine gives up, and with it everything here, when a very large screen
+/// fills with wide characters inside a link. On such screens links become
+/// plain text: the sequence gets a number that means nothing.
+#[derive(Default)]
+struct Links {
+    /// So much of the start of one was at the end of the last piece.
+    seen: usize,
+}
+
+impl Links {
+    fn strip<'a>(&mut self, cells: usize, b: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        const START: &[u8] = b"\x1b]8;;";
+        if cells <= 30_000 && self.seen < 4 || (self.seen == 0 && !b.contains(&0x1b)) {
+            self.seen = 0;
+            return b.into();
+        }
+        let mut out = Vec::with_capacity(b.len() + 16);
+        for &c in b {
+            // The semicolons are held back until it is clear what follows them.
+            match self.seen {
+                4 if c != b';' => {
+                    out.extend(b"8;");
+                    self.seen = 0;
+                }
+                5 => {
+                    // Nothing after both of them ends a link.
+                    out.extend(if c == 0x1b || c == 7 { &b";;"[..] } else { b"8;;" });
+                    self.seen = 0;
+                }
+                _ => {}
+            }
+            self.seen = if START.get(self.seen) == Some(&c) { self.seen + 1 } else { usize::from(c == 0x1b) };
+            if self.seen < 4 {
+                out.push(c);
+            }
+        }
+        out.into()
+    }
+}
+
 fn set_size(pty: RawFd, s: Size) {
     let ws = libc::winsize { ws_row: s.rows.max(1), ws_col: s.cols.max(1), ws_xpixel: s.width, ws_ypixel: s.height };
     unsafe { libc::ioctl(pty, libc::TIOCSWINSZ, &ws) };
@@ -354,20 +485,17 @@ fn cell(s: Size) -> (u32, u32) {
 
 impl Session {
     fn info(&self) -> Info {
-        let (title, now, since, front) = {
-            let s = self.screen.guard();
-            (s.title.clone(), s.now.clone(), s.since, s.front.name.clone())
-        };
-        let meter = self.meter.guard().clone();
-        let (branch, changes) = self.git.guard().clone();
+        let Face { title, now, since, front } = self.face.get();
+        let meter = self.meter.get();
+        let (branch, changes) = self.git.get();
         let running = if front.is_empty() { self.program.clone() } else { front };
         Info {
             id: self.id,
-            name: self.name.guard().clone(),
+            name: self.name.get(),
             title,
             agent: agent(&running).into(),
             running,
-            resumes: !self.conversation.guard().0.is_empty(),
+            resumes: !self.conversation.get().0.is_empty(),
             branch,
             changes,
             // These two need the layout and the other sessions: see `world`.
@@ -380,20 +508,26 @@ impl Session {
             progress: now.progress,
             since,
             program: self.program.clone(),
-            cwd: self.cwd.guard().clone(),
+            cwd: self.cwd.get(),
             pid: self.pid.load(Relaxed),
             attached: self.flags.attached.load(Relaxed),
+            secret: self.secret.load(Relaxed),
         }
     }
 
     fn resize(&self, screen: &mut Screen, s: Size) {
+        let s = s.sane();
         let (w, h) = cell(s);
         screen.vt.resize(s.cols, s.rows, w, h);
+        *self.size.guard() = s;
         set_size(self.pty.as_raw_fd(), s);
     }
 
     /// Costs one call per piece of output unless the program in front changed.
     fn look(&self, f: &mut Front) -> bool {
+        if self.flags.still.load(Relaxed) {
+            return false;
+        }
         let group = unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
         let now = || Instant::now();
         if group == f.group && f.until.is_none() {
@@ -431,17 +565,53 @@ impl Session {
         changed
     }
 
+    /// Whether a shell goes on with something when the agent ends, as after
+    /// `claude; deploy`. Seen on the line it was typed on.
+    fn who_waits(&self, s: &Screen) {
+        let claude = agent(&s.front.name) == "claude";
+        if claude && !(self.first.load(Relaxed) && self.alone.load(Relaxed)) {
+            let argv = arguments(s.front.group).unwrap_or_default();
+            self.alone.store(s.front.group != self.pid.load(Relaxed) && fresh::typed_alone(&s.vt.lines(), &argv), Relaxed);
+        }
+        let was = agent(&self.face.guard().front) == "claude";
+        if was && !claude {
+            self.first.store(false, Relaxed);
+            self.alone.store(false, Relaxed);
+        }
+    }
+
+    /// Lines are read without being shown: a password. Programs that draw
+    /// everything themselves read single keys and are not meant.
+    fn asks_secret(&self) -> bool {
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        unsafe { libc::tcgetattr(self.pty.as_raw_fd(), &mut t) == 0 && t.c_lflag & libc::ECHO == 0 && t.c_lflag & libc::ICANON != 0 }
+    }
+
     /// Takes over the state as it is now; says whether that is news.
     fn settle(&self, s: &mut Screen) -> bool {
+        if self.flags.still.load(Relaxed) {
+            return false;
+        }
         let now = self.flags.status.guard().now();
         if now == s.now {
             return false;
         }
         if now.state != s.now.state {
+            if now.state == Doing::Working {
+                let mut w = self.wrote.guard();
+                if w.1 == Draft::Sent {
+                    w.1 = Draft::None;
+                }
+            }
             s.since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         }
         s.now = now;
+        self.show(s);
         true
+    }
+
+    fn show(&self, s: &Screen) {
+        *self.face.guard() = Face { title: s.title.clone(), now: s.now.clone(), since: s.since, front: s.front.name.clone() };
     }
 
     fn measured(&self, agent: &str, m: Meter) {
@@ -477,6 +647,16 @@ impl Session {
             self.learn_codex();
         } else if let Some(id) = them.iter().find_map(|p| agents::conversation(&i.agent, *p, &self.homes)) {
             self.conversation.guard().0 = id;
+            if i.agent == "claude" {
+                // Nothing that may hold a secret goes to disk with them.
+                if let Some(a) = them.first().and_then(|p| arguments(*p)) {
+                    let all = fresh::options(&a).map(without_ours);
+                    let known = all.is_some();
+                    let (kept, whole) = fresh::storable(&all.unwrap_or_default());
+                    *self.options.guard() = kept;
+                    self.partial.store(!known || !whole, Relaxed);
+                }
+            }
         }
     }
 
@@ -489,7 +669,7 @@ impl Session {
         let all: Vec<_> = state().sessions.values().filter(|s| s.id != self.id).cloned().collect();
         for s in all {
             let id = s.conversation.guard().0.clone();
-            twins |= *s.cwd.guard() == cwd && s.info().agent == "codex";
+            twins |= s.cwd.get() == cwd && s.info().agent == "codex";
             others.push(id);
         }
         // With another one here, a new file may be that one's.
@@ -513,34 +693,37 @@ impl Session {
         }
     }
 
-    fn look_at_git(self: &Arc<Self>) {
-        if !state().layout.on("git") {
+    /// Once for all sessions in the same repository, and not in quick succession.
+    fn look_at_git(&self) {
+        let root = state().layout.on("git").then(|| git::root(&self.cwd.get())).flatten();
+        let Some(root) = root else {
             *self.git.guard() = Default::default();
             return;
+        };
+        // Each with whether to look once more.
+        static RUNNING: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+        if RUNNING.guard().insert(root.clone(), true).is_some() {
+            return;
         }
-        {
-            let mut a = self.asking.guard();
-            let running = a.0;
-            *a = (true, running);
-            if running {
-                return;
-            }
-        }
-        let s = self.clone();
         thread(move || loop {
-            let dir = s.cwd.guard().clone();
-            let new = git::look(&dir).unwrap_or_default();
-            let news = std::mem::replace(&mut *s.git.guard(), new.clone()) != new;
+            RUNNING.guard().insert(root.clone(), false);
+            let new = git::look(&root).unwrap_or_default();
+            let all: Vec<_> = state().sessions.values().cloned().collect();
+            let mut news = false;
+            for s in all {
+                if git::root(&s.cwd.get()).as_ref() == Some(&root) {
+                    news |= std::mem::replace(&mut *s.git.guard(), new.clone()) != new;
+                }
+            }
             if news {
                 announce();
             }
             std::thread::sleep(Duration::from_secs(2));
-            let mut a = s.asking.guard();
-            if !a.1 {
-                a.0 = false;
+            let mut r = RUNNING.guard();
+            if r.get(&root) != Some(&true) {
+                r.remove(&root);
                 return;
             }
-            a.1 = false;
         });
     }
 
@@ -549,7 +732,7 @@ impl Session {
         if let Some((_, s)) = &self.problem {
             return Some(s.clone());
         }
-        if self.over.load(Relaxed) && !self.lost.load(Relaxed) {
+        if self.over.load(Relaxed) && !self.lost.load(Relaxed) && !self.failed.load(Relaxed) {
             return None;
         }
         let i = self.info();
@@ -564,7 +747,7 @@ impl Session {
         }
         let name = if i.name == folder_name(&i.cwd) { String::new() } else { i.name };
         let conversation = if i.agent.is_empty() { String::new() } else { self.conversation.guard().0.clone() };
-        Some(Saved { id: self.id, name, cwd: i.cwd, agent: i.agent, conversation, shell: self.plain, working: i.state == "working", env: self.kept.clone() })
+        Some(Saved { id: self.id, name, cwd: i.cwd, agent: i.agent, conversation, shell: self.plain, working: i.state == "working", options: self.options.get(), partial: self.partial.load(Relaxed), env: self.kept.clone() })
     }
 
     /// The program went at once or failed: its last words stay until someone
@@ -580,8 +763,8 @@ impl Session {
         self.flags.status.guard().report("", Record { state: Doing::Error, message: what, progress: None });
         {
             let mut s = self.screen.guard();
-            if let Some(c) = &mut s.client {
-                let _ = write_frame(c, OUTPUT, note.as_bytes());
+            if let Some(c) = &s.client {
+                c.send(OUTPUT, note.as_bytes());
             }
             s.vt.write(note.as_bytes());
             self.settle(&mut s);
@@ -640,21 +823,30 @@ impl Session {
     /// Runs until the program closes the terminal.
     fn pump(self: Arc<Self>, mut child: std::process::Child) {
         let mut buf = vec![0u8; 64 << 10];
-        let (mut quiet, mut read) = (true, None);
+        let (mut quiet, mut read, mut born) = (true, None, Instant::now());
         loop {
-            if !quiet {
+            if quiet {
+                pipe::ready(self.pty.as_raw_fd(), -1);
+            } else {
                 // One more look after the output stops: many programs start
                 // and end without a word.
-                let mut p = libc::pollfd { fd: self.pty.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-                if unsafe { libc::poll(&mut p, 1, 250) } == 0 {
+                if !pipe::ready(self.pty.as_raw_fd(), 250) {
                     quiet = true;
+                    if self.flags.still.load(Relaxed) {
+                        continue;
+                    }
                     let changed = {
                         let mut s = self.screen.guard();
                         (s.front.until, s.front.asked) = (Some(Instant::now()), None);
                         let front = self.look(&mut s.front);
+                        if front {
+                            self.who_waits(&s);
+                            self.show(&s);
+                        }
                         self.settle(&mut s) || front
                     };
-                    if changed {
+                    let secret = self.asks_secret();
+                    if self.secret.swap(secret, Relaxed) != secret || changed {
                         announce();
                     }
                     self.learn(&mut read);
@@ -663,39 +855,68 @@ impl Session {
                 }
             }
             let n = match (&self.pty).read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Ok(n) if n > 0 => n,
+                Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => continue,
+                _ => {
+                    let next = self.renewal.guard().next.take().filter(|_| !*self.leave.0.guard());
+                    let Some((command, cwd)) = next else { break };
+                    let _ = child.wait();
+                    match self.again(&command, &cwd) {
+                        Ok(c) => child = c,
+                        Err(e) => {
+                            problem(format!("{} could not be started again: {e}", self.name.get()));
+                            break;
+                        }
+                    }
+                    born = Instant::now();
+                    continue;
+                }
             };
             quiet = false;
+            self.flags.said.fetch_add(1, Relaxed);
             let mut s = self.screen.guard();
-            // The window first: it is what someone waits for.
-            if let Some(c) = &mut s.client {
-                if write_frame(c, OUTPUT, &buf[..n]).is_err() {
-                    let _ = c.shutdown(std::net::Shutdown::Both);
-                    s.client = None;
-                    self.flags.attached.store(false, Relaxed);
-                }
+            let size = *self.size.guard();
+            let out = s.links.strip(size.cols as usize * size.rows as usize, &buf[..n]);
+            if self.flags.still.load(Relaxed) {
+                s.vt.write(&out);
+                continue;
             }
-            s.vt.write(&buf[..n]);
+            // The window first: it is what someone waits for.
+            if s.client.as_ref().is_some_and(|c| !c.send(OUTPUT, &out)) {
+                s.client = None;
+                self.flags.attached.store(false, Relaxed);
+            }
+            s.vt.write(&out);
             // Agents spin a character in the title many times a second. That is
             // one fact, "working", and no reason to wake every window.
             let raw = s.vt.title();
             let (title, working) = split_title(&raw);
             self.flags.status.guard().title(working);
             let front = self.look(&mut s.front);
+            if front {
+                self.who_waits(&s);
+            }
             let renamed = title != s.title;
             if renamed {
                 s.title = title.to_string();
             }
+            if front || renamed {
+                self.show(&s);
+            }
             let changed = self.settle(&mut s) || front || renamed;
+            let window = s.client.clone();
             drop(s);
+            if let Some(w) = window {
+                w.room();
+            }
             if changed {
                 announce();
             }
         }
         let end = child.wait().unwrap_or_default();
+        // The number may be someone else's from here on.
+        self.pid.store(0, Relaxed);
+        self.move_on(true);
         let code = end.code().unwrap_or(-1);
         // At a shutdown the programs may be stopped a moment before we are.
         if !*self.leave.0.guard() && (end.signal().is_some() || matches!(code, 129 | 137 | 143)) {
@@ -704,8 +925,9 @@ impl Session {
                 std::thread::sleep(Duration::from_secs(3));
             }
         }
-        let brief = self.started.elapsed().is_ok_and(|t| t < Duration::from_secs(20));
+        let brief = born.elapsed() < Duration::from_secs(20);
         if self.problem.is_some() || (self.hold && !*self.leave.0.guard() && (brief || !matches!(code, 0 | 130))) {
+            self.failed.store(brief && code != 0 && self.hold && !self.conversation.guard().0.is_empty(), Relaxed);
             self.linger(code);
         }
         {
@@ -713,11 +935,281 @@ impl Session {
             st.sessions.remove(&self.id);
             st.layout.ended(self.id);
         }
-        if let Some(mut c) = self.screen.guard().client.take() {
-            let _ = write_frame(&mut c, EXIT, &code.to_le_bytes());
+        if let Some(c) = self.screen.guard().client.take() {
+            c.send(EXIT, &code.to_le_bytes());
         }
         announce();
     }
+}
+
+/// Replacing the agent under a session, see `fresh`.
+impl Session {
+    /// The program again, on a new terminal that takes the place of the old.
+    fn again(&self, command: &[String], cwd: &str) -> Result<std::process::Child, String> {
+        let size = *self.size.guard();
+        let (pty, child) = spawn(command, cwd, &self.env, self.id, size)?;
+        let mut s = self.screen.guard();
+        // The same number stands for the new one from here on, for everyone.
+        if unsafe { libc::dup2(pty.as_raw_fd(), self.pty.as_raw_fd()) } < 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        unsafe { libc::fcntl(self.pty.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        self.pid.store(child.id() as i32, Relaxed);
+        s.vt = terminal(size, self.pty.as_raw_fd(), &self.flags);
+        Ok(child)
+    }
+
+    /// The picture moves again: all at once to how it is now.
+    /// Without `deliver` something else is there now than what was typed for;
+    /// that text is given back.
+    fn move_on(&self, deliver: bool) -> String {
+        let mut s = self.screen.guard();
+        let mut r = self.renewal.guard();
+        let Some(status) = r.status.take() else { return String::new() };
+        r.next = None;
+        let mut lost = String::new();
+        if deliver {
+            // Nothing of this was news.
+            *self.flags.status.guard() = status;
+        } else {
+            lost = fresh::readable(&std::mem::take(&mut r.held));
+            r.holds = false;
+        }
+        s.title = split_title(&s.vt.title()).0.to_string();
+        (s.front.until, s.front.asked) = (Some(Instant::now() + Duration::from_secs(1)), None);
+        let mut all = b"\x1bc\x1b[3J".to_vec();
+        all.extend(s.vt.replay());
+        if let Some(c) = &s.client {
+            c.send(OUTPUT, &all);
+        }
+        self.show(&s);
+        self.flags.still.store(false, Relaxed);
+        drop((r, s));
+        if !deliver {
+            return lost;
+        }
+        // What is typed goes on being held until all before it is delivered.
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let held = {
+                let mut r = self.renewal.guard();
+                if r.held.is_empty() {
+                    r.holds = false;
+                    return lost;
+                }
+                std::mem::take(&mut r.held)
+            };
+            let _ = pipe::put(self.pty.as_raw_fd(), &held, None, Some(until));
+        }
+    }
+
+    fn wrote(&self, b: &[u8]) {
+        // Not for what the window says by itself: mouse, focus, answers.
+        if [&b"\x1b[I"[..], b"\x1b[O", b"\x1b[<", b"\x1b[M", b"\x1b[?", b"\x1b]", b"\x1bP", b"\x1b_"].iter().any(|x| b.starts_with(x)) {
+            return;
+        }
+        let blocked = self.face.guard().now.state.blocked();
+        let mut w = self.wrote.guard();
+        w.0 = Some(Instant::now());
+        // What answers a question is not in the field, where a draft may stand.
+        // Arrows count: they bring back what was written before.
+        if !blocked {
+            w.1 = if b.ends_with(b"\r") && !b.ends_with(b"\\\r") && !b.ends_with(b"\x1b\r") { Draft::Sent } else { Draft::Open };
+        }
+    }
+
+    fn claude(&self) -> Option<(i32, fresh::Note)> {
+        let front = unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
+        agents::group(front).into_iter().filter(|p| process_name(*p).is_some_and(|n| agent(&n) == "claude")).find_map(|p| Some((p, fresh::note(&self.homes, p)?)))
+    }
+
+    /// Nothing if it needs no other version; the way to do it, or why not now.
+    fn stale(&self, new: &str, hurry: bool) -> Option<Result<Vec<String>, String>> {
+        if self.over.load(Relaxed) || self.problem.is_some() || self.flags.still.load(Relaxed) || (!hurry && self.renewal.guard().tried == new) {
+            return None;
+        }
+        let i = self.info();
+        let (pid, note) = (i.agent == "claude").then(|| self.claude()).flatten()?;
+        if fresh::number(&note.version)? >= fresh::number(new)? {
+            return None;
+        }
+        Some(self.replaceable(&i, pid, &note, hurry))
+    }
+
+    fn replaceable(&self, i: &Info, pid: i32, note: &fresh::Note, hurry: bool) -> Result<Vec<String>, String> {
+        let not = |s: &str| Err(s.to_string());
+        let now = fresh::now();
+        let quiet = self.wrote.guard().0.map_or(u64::MAX, |t| t.elapsed().as_secs());
+        if i.state == "working" || note.status == "busy" {
+            return not("it is working");
+        }
+        if ["approval", "question", "auth"].contains(&i.state.as_str()) {
+            return not("it waits for an answer");
+        }
+        if note.status != "idle" {
+            return not("something runs in its background");
+        }
+        // Long enough that nobody is in the middle of a thought.
+        if quiet < 3 || (!hurry && (quiet < 300 || now.saturating_sub(i.since) < 120)) {
+            return not("it was in use a moment ago");
+        }
+        let screen = self.screen.guard().vt.text();
+        match fresh::field_empty(&screen) {
+            None => return not("a menu is open in it"),
+            Some(false) if self.wrote.guard().1 != Draft::None => return not("something is written in it but not sent"),
+            _ => {}
+        }
+        if screen.trim_end().lines().rev().take(8).any(|l| l.to_lowercase().contains("stash")) {
+            return not("a text is put aside in it");
+        }
+        let Some(file) = fresh::transcript(&self.homes.claude, &note.conversation) else { return not("its conversation is empty") };
+        let cwd = agents::folder(pid).unwrap_or_default();
+        let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        if file.parent().and_then(|p| p.file_name()).is_none_or(|n| *n != *slug) || (self.plain && agents::folder(self.pid.load(Relaxed)).is_some_and(|f| f != cwd)) {
+            return not("it has moved to another folder");
+        }
+        if fresh::helpers_busy(&file) {
+            return not("its helpers are working");
+        }
+        let past = fresh::past(&file, &fresh::stamp(note.started));
+        if let Some(why) = fresh::holds(&past, now) {
+            return not(why);
+        }
+        let Some(options) = arguments(pid).and_then(|a| fresh::options(&a)).map(without_ours).and_then(|o| fresh::adjusted(&o, &past, &self.meter.guard())) else {
+            return not("it was started in a way that cannot be repeated for certain");
+        };
+        let meter = state().layout.on("claude_meter");
+        let settings = meter.then(|| meter::claude_settings(&self.homes.claude, socket_path().parent().unwrap_or("/".as_ref())).ok()).flatten();
+        if !self.alone.load(Relaxed) {
+            return not("what it was started with may do something else when it ends");
+        }
+        agents::command("claude", &note.conversation, &options, false, settings.as_deref()).map_err(|e| e.to_string())
+    }
+
+    /// Ends the agent and brings it back in its conversation, unseen.
+    fn renew(self: &Arc<Self>, mut command: Vec<String>, new: &str) -> Result<(), String> {
+        let Some((pid, note)) = self.claude() else { return Err("it has just ended".into()) };
+        let cwd = agents::folder(pid).unwrap_or_default();
+        // A shell that waits for it gets its prompt back; without one, as
+        // after a restart of ours, the terminal itself is started again.
+        let typed = self.plain && unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) } != self.pid.load(Relaxed);
+        if self.plain && !typed {
+            then_shell(&mut command);
+        }
+        {
+            let _s = self.screen.guard();
+            let mut r = self.renewal.guard();
+            r.tried = new.into();
+            r.status = Some(self.flags.status.guard().clone());
+            r.holds = true;
+            if !typed {
+                r.next = Some((command.clone(), cwd));
+            }
+            self.flags.still.store(true, Relaxed);
+        }
+        let wait = |secs: u64, f: &mut dyn FnMut() -> bool| {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(secs) {
+                if f() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        // Someone may have begun to write while we looked.
+        if self.wrote.guard().0.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            self.renewal.guard().tried.clear();
+            self.move_on(true);
+            return Err("later, it is in use".into());
+        }
+        // Asked politely, it saves and closes everything itself.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        if !wait(15, &mut || unsafe { libc::kill(pid, 0) } != 0) {
+            self.move_on(true);
+            return Err("it did not want to stop".into());
+        }
+        if typed {
+            // Back in the shell it was typed into: typed again.
+            let shell = self.pid.load(Relaxed);
+            let front = || unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
+            wait(5, &mut || front() == shell);
+            self.silence(400, 5);
+            let line = command.pop().unwrap_or_default();
+            let _ = pipe::put(self.pty.as_raw_fd(), format!(" {line}\r").as_bytes(), None, Some(Instant::now() + Duration::from_secs(5)));
+        }
+        let gone = || self.over.load(Relaxed) || !state().sessions.contains_key(&self.id);
+        let (began, shell) = (Instant::now(), self.pid.load(Relaxed));
+        let mut there = false;
+        wait(30, &mut || {
+            there = self.claude().is_some_and(|(p, n)| p != pid && n.conversation == note.conversation);
+            // The prompt is back, so it has failed already.
+            let failed = typed && began.elapsed() > Duration::from_secs(4) && unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) } == shell;
+            there || failed || gone()
+        });
+        self.silence(800, 8);
+        let there = there && !gone();
+        // It may first ask how to go on. Keys pressed for the old one are no answer to that.
+        let ready = there && wait(6, &mut || fresh::field(&self.screen.guard().vt.text()));
+        let lost = self.move_on(ready);
+        let lost = if lost.trim().is_empty() { String::new() } else { format!(" What you wrote meanwhile was not passed on: “{lost}”") };
+        announce();
+        if there && !lost.is_empty() {
+            problem(format!("Claude in {} asks something after its update.{lost}", self.name.get()));
+            announce();
+        }
+        if !there {
+            let text = format!("Claude in {} did not come back after its update. The conversation is safe: claude --resume {}{}", self.name.get(), note.conversation, if lost.is_empty() { String::new() } else { format!(".{lost}") });
+            problem(text.clone());
+            announce();
+            return Err(text);
+        }
+        Ok(())
+    }
+
+    /// Until nothing was written for so many milliseconds.
+    fn silence(&self, ms: u64, most: u64) {
+        let (start, mut last, mut since) = (Instant::now(), self.flags.said.load(Relaxed), Instant::now());
+        while since.elapsed() < Duration::from_millis(ms) && start.elapsed() < Duration::from_secs(most) {
+            std::thread::sleep(Duration::from_millis(50));
+            let n = self.flags.said.load(Relaxed);
+            if n != last {
+                (last, since) = (n, Instant::now());
+            }
+        }
+    }
+}
+
+/// Our own settings file is given anew each time.
+fn without_ours(mut o: Vec<String>) -> Vec<String> {
+    while let Some(i) = o.windows(2).position(|w| w[0] == "--settings" && w[1].ends_with("/claude-settings.json")) {
+        o.drain(i..i + 2);
+    }
+    o
+}
+
+/// One after the other, so that they do not all start at once.
+fn refresh(hurry: bool) -> String {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.guard();
+    let mut said = String::new();
+    let all: Vec<_> = state().sessions.values().cloned().collect();
+    for s in all {
+        let Some(new) = fresh::installed(&s.homes.user) else { continue };
+        if state().closing {
+            break;
+        }
+        let name = s.name.guard().clone();
+        match s.stale(&new, hurry) {
+            None => {}
+            Some(Ok(command)) => match s.renew(command, &new) {
+                Ok(()) => said += &format!("{name}: now {new}\n"),
+                Err(e) => said += &format!("{name}: {e}\n"),
+            },
+            Some(Err(why)) => said += &format!("{name}: later, {why}\n"),
+        }
+    }
+    said
 }
 
 /// Takes the status character off a title: "◐ Fix the build" is a program at
@@ -741,7 +1233,7 @@ fn announce() {
     let mut new = world();
     let old = {
         let st = state();
-        if st.closing || st.last.as_ref() == Some(&new) {
+        if st.closing || st.restoring || st.last.as_ref() == Some(&new) {
             return;
         }
         st.last.as_ref().map(|l| l.layout.clone())
@@ -752,9 +1244,9 @@ fn announce() {
     }
     save_sessions();
     let mut st = state();
-    let Ok(body) = serde_json::to_vec(&new) else { return };
+    let Ok(body) = serde_json::to_vec(&new).map(Arc::new) else { return };
     st.last = Some(new);
-    st.watchers.retain_mut(|w| write_frame(w, SESSIONS, &body).is_ok());
+    st.watchers.retain(|w| w.tell(&body));
 }
 
 fn save_sessions() {
@@ -762,10 +1254,11 @@ fn save_sessions() {
     static ORDER: Mutex<()> = Mutex::new(());
     let _order = ORDER.guard();
     let all: Vec<_> = state().sessions.values().cloned().collect();
-    let new: Vec<Saved> = all.iter().filter_map(|s| s.saved()).collect();
+    let mut new: Vec<Saved> = all.iter().filter_map(|s| s.saved()).collect();
     {
         let mut st = state();
-        if st.closing || st.saved == new {
+        new.extend(st.unopened.iter().cloned());
+        if st.closing || st.restoring || st.saved == new {
             return;
         }
         st.saved = new.clone();
@@ -781,7 +1274,7 @@ fn world() -> World {
     let mut list: Vec<Info> = sessions.iter().map(|s| s.info()).collect();
     let limits = state().limits.clone();
     for (i, s) in list.iter_mut().zip(&sessions) {
-        i.attention = layout.may_call(s.id, s.screen.guard().now.state);
+        i.attention = layout.may_call(s.id, s.face.get().now.state);
         i.limits = limits.get(&(i.agent.clone(), s.account(&i.agent))).cloned().unwrap_or_default();
     }
     World { sessions: list, layout, problems }
@@ -834,34 +1327,56 @@ struct New {
     hold: bool,
     plain: bool,
     conversation: String,
+    options: Vec<String>,
     was: Option<Saved>,
     problem: Option<(String, Saved)>,
 }
 
-fn create(new: New) -> Result<u32, String> {
-    let New { id, name, command, cwd, mut env, size, place, hold, plain, conversation, was, problem } = new;
-    env.extend(state().layout.target(&place)?.env.clone());
-    if !PathBuf::from(&cwd).is_dir() {
+fn terminal(size: Size, pty: RawFd, flags: &Arc<Flags>) -> Terminal {
+    let mut vt = Terminal::new(size.cols, size.rows);
+    let (w, h) = cell(size);
+    vt.resize(size.cols, size.rows, w, h);
+    vt.set_effects(Box::new(Answers { pty, flags: flags.clone() }));
+    vt
+}
+
+/// The program in a new terminal.
+/// Each session and window needs a few files, and macOS allows only 256 at
+/// first. The programs get what was usual, some choke on more.
+static USUAL: OnceLock<libc::rlimit> = OnceLock::new();
+
+fn more_files() {
+    let mut l: libc::rlimit = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) } == 0 {
+        let _ = USUAL.set(l);
+        // More than this macOS refuses, whatever it says.
+        l.rlim_cur = l.rlim_max.min(10240).max(l.rlim_cur);
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &l) };
+    }
+}
+
+fn spawn(command: &[String], cwd: &str, env: &BTreeMap<String, String>, id: u32, size: Size) -> Result<(File, std::process::Child), String> {
+    if !PathBuf::from(cwd).is_dir() {
         return Err(format!("the folder {cwd} is not there"));
     }
-    let (pty, tty) = open_pty(size).map_err(|e| format!("cannot open a terminal: {e}"))?;
     let program = command.first().ok_or("no command")?;
-    let id = id.unwrap_or_else(|| {
-        let mut st = state();
-        st.next += 1;
-        st.next
-    });
-    let homes = Homes::new(&env);
-    let kept = env.iter().filter(|(k, _)| agents::KEPT.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-    if std::env::var_os("GMUX_SOCKET").is_some() {
-        env.insert("GMUX_SOCKET".into(), socket_path().to_string_lossy().into_owned());
-    }
+    let (pty, tty) = open_pty(size).map_err(|e| format!("cannot open a terminal: {e}"))?;
     let io = |fd: &OwnedFd| fd.try_clone().map_err(|e| e.to_string());
     let mut cmd = Command::new(program);
-    cmd.args(&command[1..]).current_dir(&cwd).env_clear().envs(&env).env("GMUX_SESSION", id.to_string());
+    cmd.args(&command[1..]).current_dir(cwd).env_clear().envs(env).env("GMUX_SESSION", id.to_string());
     cmd.stdin(io(&tty)?).stdout(io(&tty)?).stderr(io(&tty)?);
+    let usual = USUAL.get().copied();
+    let open = unsafe { libc::getdtablesize() }.min(10240);
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
+            // Whatever another thread was just opening, such as the terminal of
+            // another session, is not for this program.
+            for fd in 3..open {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            if let Some(l) = &usual {
+                libc::setrlimit(libc::RLIMIT_NOFILE, l);
+            }
             for s in 1..32 {
                 libc::signal(s, libc::SIG_DFL);
             }
@@ -872,12 +1387,29 @@ fn create(new: New) -> Result<u32, String> {
         });
     }
     let child = cmd.spawn().map_err(|e| format!("cannot run {program}: {e}"))?;
-    drop(tty);
+    pipe::never_block(pty.as_raw_fd());
+    Ok((pty, child))
+}
+
+fn create(new: New) -> Result<u32, String> {
+    let New { id, name, command, cwd, mut env, size, place, hold, plain, conversation, options, was, problem } = new;
+    env.extend(state().layout.target(&place)?.env.clone());
+    let id = id.unwrap_or_else(|| {
+        let mut st = state();
+        st.next += 1;
+        st.next
+    });
+    let size = size.sane();
+    let homes = Homes::new(&env);
+    let kept = env.iter().filter(|(k, _)| agents::KEPT.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    if std::env::var_os("GMUX_SOCKET").is_some() {
+        env.insert("GMUX_SOCKET".into(), socket_path().to_string_lossy().into_owned());
+    }
+    // Put together here, or nothing but the agent.
+    let alone = hold || was.is_some() || command[0].rsplit('/').next() == Some("claude");
+    let (pty, child) = spawn(&command, &cwd, &env, id, size)?;
     let flags = Arc::new(Flags::default());
-    let mut vt = Terminal::new(size.cols, size.rows);
-    let (w, h) = cell(size);
-    vt.resize(size.cols, size.rows, w, h);
-    vt.set_effects(Box::new(Answers { pty: pty.as_raw_fd(), flags: flags.clone() }));
+    let vt = terminal(size, pty.as_raw_fd(), &flags);
     let cwd = problem.as_ref().map_or(cwd, |(_, s)| s.cwd.clone());
     let name = Mutex::new(name.filter(|n| !n.is_empty()).unwrap_or_else(|| folder_name(&cwd)));
     let s = Arc::new(Session {
@@ -885,10 +1417,13 @@ fn create(new: New) -> Result<u32, String> {
         name,
         program: if problem.is_none() && !plain && command.iter().skip(1).any(|a| a == "-c") && !(command[0] == "/bin/sh" && command.last().is_some_and(|l| l == "-l")) { command.last().and_then(|l| l.split(' ').next()).unwrap_or("").into() } else { String::new() },
         cwd: Mutex::new(cwd),
+        env,
+        size: Mutex::new(size),
         pid: AtomicI32::new(child.id() as i32),
         pty,
         flags,
-        screen: Mutex::new(Screen { vt, client: None, turn: 0, title: String::new(), now: Record::default(), since: 0, front: Front::default() }),
+        screen: Mutex::new(Screen { vt, client: None, links: Links::default(), turn: 0, title: String::new(), now: Record::default(), since: 0, front: Front::default() }),
+        face: Mutex::default(),
         started: SystemTime::now(),
         homes,
         conversation: Mutex::new((conversation, PathBuf::new())),
@@ -897,10 +1432,17 @@ fn create(new: New) -> Result<u32, String> {
         problem,
         was: Mutex::new(was),
         lost: AtomicBool::new(false),
+        failed: AtomicBool::new(false),
+        alone: AtomicBool::new(alone),
+        first: AtomicBool::new(true),
         git: Mutex::default(),
-        asking: Mutex::default(),
+        secret: AtomicBool::new(false),
         meter: Mutex::default(),
         hold,
+        options: Mutex::new(options),
+        partial: AtomicBool::new(false),
+        wrote: Mutex::default(),
+        renewal: Mutex::default(),
         over: AtomicBool::new(false),
         leave: Default::default(),
     });
@@ -919,19 +1461,16 @@ fn create(new: New) -> Result<u32, String> {
     Ok(id)
 }
 
-fn attach(s: Arc<Session>, mut conn: UnixStream, size: Size) -> io::Result<()> {
-    let out = conn.try_clone()?;
-    // A window that stops reading must not hold up the program for ever.
-    out.set_write_timeout(Some(Duration::from_secs(5)))?;
+fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
+    let out = Window::new(conn.try_clone()?)?;
     let me = {
         let mut screen = s.screen.guard();
-        if let Some(mut old) = screen.client.take() {
-            let _ = write_frame(&mut old, TAKEN, &[]);
+        if let Some(old) = screen.client.take() {
+            old.send(TAKEN, &[]);
         }
         // First to the new size, so the replay is laid out for this window.
         s.resize(&mut screen, size);
-        let mut out = out;
-        write_frame(&mut out, OUTPUT, &screen.vt.replay())?;
+        out.send(OUTPUT, &screen.vt.replay());
         screen.client = Some(out);
         s.flags.attached.store(true, Relaxed);
         screen.turn += 1;
@@ -939,7 +1478,7 @@ fn attach(s: Arc<Session>, mut conn: UnixStream, size: Size) -> io::Result<()> {
     };
     announce();
     let mut body = Vec::new();
-    while let Ok(Some(kind)) = read_frame(&mut conn, &mut body) {
+    while let Ok(Some(kind)) = read_frame(&mut pipe::Patient(&conn), &mut body) {
         match kind {
             INPUT if s.over.load(Relaxed) => {
                 if body.contains(&b'\r') {
@@ -947,7 +1486,18 @@ fn attach(s: Arc<Session>, mut conn: UnixStream, size: Size) -> io::Result<()> {
                 }
             }
             INPUT => {
-                if (&s.pty).write_all(&body).is_err() {
+                s.wrote(&body);
+                {
+                    let mut r = s.renewal.guard();
+                    if r.holds {
+                        // A key pressed, not the answers of the window.
+                        if !body.starts_with(b"\x1b[?") && !body.starts_with(b"\x1b]") && !body.starts_with(b"\x1b[I") && !body.starts_with(b"\x1b[O") {
+                            r.held.extend(&body);
+                        }
+                        continue;
+                    }
+                }
+                if pipe::put(s.pty.as_raw_fd(), &body, Some(conn.as_raw_fd()), None).is_err() {
                     break;
                 }
                 // Not for mouse and focus reports, which nobody typed.
@@ -977,7 +1527,7 @@ fn attach(s: Arc<Session>, mut conn: UnixStream, size: Size) -> io::Result<()> {
 fn answer(req: Request) -> Result<Reply, String> {
     Ok(match req {
         Request::New { name, command, cwd, env, size, place, hold } => {
-            let new = New { id: None, name, plain: !hold, command, cwd, env, size, place, hold, conversation: String::new(), was: None, problem: None };
+            let new = New { id: None, name, plain: !hold, command, cwd, env, size, place, hold, conversation: String::new(), options: Vec::new(), was: None, problem: None };
             Reply { id: Some(create(new)?), ..Default::default() }
         }
         Request::Find { text } => {
@@ -992,6 +1542,7 @@ fn answer(req: Request) -> Result<Reply, String> {
             }
             Reply { found: Some(found), ..Default::default() }
         }
+        Request::Refresh => Reply { text: Some(refresh(true)), ..Default::default() },
         Request::Dismiss => {
             state().problems.clear();
             announce();
@@ -1007,12 +1558,33 @@ fn answer(req: Request) -> Result<Reply, String> {
         }
         Request::Send { session, text, enter, force } => {
             let s = find(&session)?;
-            let now = s.screen.guard().now.clone();
+            // First a sign that it is in use, which keeps an update from starting.
+            s.wrote(text.as_bytes());
+            let start = Instant::now();
+            let mut waited = false;
+            while s.renewal.guard().holds {
+                waited = true;
+                if start.elapsed() > Duration::from_secs(70) {
+                    return Err(format!("{} is being updated, try again in a moment", s.name.get()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if waited && s.claude().is_none() {
+                return Err(format!("Claude in {} did not come back after its update, so nothing was typed", s.name.get()));
+            }
+            let now = s.face.get().now;
             if now.state.blocked() && !force {
                 let what = if now.message.is_empty() { now.state.name() } else { &now.message };
                 return Err(format!("{} waits for an answer ({what}); this text would be taken for one. Look first, or use --force", s.name.guard()));
             }
-            let put = |b: &[u8]| (&s.pty).write_all(b).map_err(|e| e.to_string());
+            if s.asks_secret() && !force {
+                return Err(format!("{} asks for a password; this text would be taken for it", s.name.guard()));
+            }
+            let until = Some(Instant::now() + Duration::from_secs(20));
+            let put = |b: &[u8]| pipe::put(s.pty.as_raw_fd(), b, None, until).map_err(|e| match e.kind() {
+                io::ErrorKind::TimedOut => format!("{} does not read what is typed", s.name.get()),
+                _ => e.to_string(),
+            });
             if !text.is_empty() {
                 // An escape in the text could end the paste early and type commands.
                 let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
@@ -1025,13 +1597,15 @@ fn answer(req: Request) -> Result<Reply, String> {
             if enter {
                 // Separate from the paste, or some programs take it as part of it.
                 std::thread::sleep(Duration::from_millis(30));
+                s.wrote(b"\r");
                 put(b"\r")?;
             }
             Reply::default()
         }
         Request::Kill { sessions } => {
-            // All of them exist, or nothing is ended.
-            let all: Vec<_> = sessions.iter().map(|s| find(s)).collect::<Result<_, _>>()?;
+            // A name that is wrong ends nothing. A number may have gone just before.
+            let gone = |s: &str| s.parse::<u32>().is_ok() && sessions.len() > 1;
+            let all: Vec<_> = sessions.iter().map(|s| find(s)).zip(&sessions).filter(|(r, s)| r.is_ok() || !gone(s)).map(|(r, _)| r).collect::<Result<_, _>>()?;
             all.iter().for_each(|s| s.end());
             Reply::default()
         }
@@ -1047,7 +1621,7 @@ fn answer(req: Request) -> Result<Reply, String> {
         Request::Rename { session, name } => {
             let s = find(&session)?;
             let name = name.trim();
-            *s.name.guard() = if name.is_empty() { folder_name(&s.cwd.guard()) } else { name.into() };
+            *s.name.guard() = if name.is_empty() { folder_name(&s.cwd.get()) } else { name.into() };
             announce();
             Reply::default()
         }
@@ -1073,10 +1647,16 @@ fn serve_client(mut conn: UnixStream) -> io::Result<()> {
                 Err(e) => Err(e),
             },
             Ok(Request::Watch) => {
-                let list = world();
-                conn.set_write_timeout(Some(Duration::from_secs(1)))?;
-                write_frame(&mut conn, SESSIONS, &serde_json::to_vec(&list)?)?;
-                state().watchers.push(conn);
+                let w = Arc::new(Watcher::default());
+                state().watchers.push(w.clone());
+                w.begin(serde_json::to_vec(&world())?);
+                let (out, to) = (w.clone(), conn.try_clone()?);
+                thread(move || out.run(to));
+                // Until it goes: nothing more comes from there.
+                while conn.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+                w.end();
+                state().watchers.retain(|x| !Arc::ptr_eq(x, &w));
+                let _ = conn.shutdown(std::net::Shutdown::Both);
                 return Ok(());
             }
             Ok(req) => answer(req),
@@ -1161,6 +1741,7 @@ impl Events {
 }
 
 pub fn run() -> io::Result<()> {
+    more_files();
     unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
     let events = Events::new()?;
     // Whoever connects during this waits in the queue of the socket.
@@ -1170,6 +1751,12 @@ pub fn run() -> io::Result<()> {
     drop(hold);
     announce();
     let mut folder = events.folder();
+    thread(|| loop {
+        std::thread::sleep(Duration::from_secs(60));
+        if state().layout.on("fresh") {
+            refresh(false);
+        }
+    });
     loop {
         // Looked at once before the first wait too, in case it changed meanwhile.
         let there = |ours: &(File, u64)| socket_path().metadata().is_ok_and(|m| m.ino() == ours.1);
@@ -1200,7 +1787,7 @@ pub fn run() -> io::Result<()> {
         st.closing = true;
         st.sessions.values().cloned().collect()
     };
-    for s in all {
+    for s in all.iter().filter(|s| !s.over.load(Relaxed)) {
         s.signaller()(libc::SIGHUP);
     }
     Ok(())
@@ -1208,7 +1795,20 @@ pub fn run() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_title;
+    use super::{split_title, Links};
+
+    #[test]
+    fn links_on_huge_screens() {
+        let all = b"a\x1b]8;;http://x\x1b\\b\x1b]8;;\x1b\\c\x1b]8;id=1;y\x07d\x1b]8;;\x07\x1b]88;\x1b[8;5m\x1b\x1b]8;;z\x07";
+        let want = b"a\x1b]88;;http://x\x1b\\b\x1b]8;;\x1b\\c\x1b]88;id=1;y\x07d\x1b]8;;\x07\x1b]88;\x1b[8;5m\x1b\x1b]88;;z\x07";
+        for cut in 0..all.len() {
+            let mut l = Links::default();
+            let mut out = l.strip(48_000, &all[..cut]).into_owned();
+            out.extend(l.strip(48_000, &all[cut..]).iter());
+            assert_eq!(String::from_utf8_lossy(&out), String::from_utf8_lossy(want), "cut at {cut}");
+            assert_eq!(l.strip(1000, all), &all[..]);
+        }
+    }
 
     #[test]
     fn titles() {
