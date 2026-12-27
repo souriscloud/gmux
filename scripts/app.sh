@@ -11,16 +11,21 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -target arm64-apple-macos26.0 app/*.swift -o "$APP/Contents/MacOS/gmux-app.new" \
   -I "$KIT/Headers" "$KIT/libghostty-internal.a" -lc++ \
   -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore -framework CoreText -framework Carbon \
-  -framework IOSurface -framework UniformTypeIdentifiers -framework GameController
+  -framework IOSurface -framework UniformTypeIdentifiers -framework GameController -framework Security
 mv "$APP/Contents/MacOS/gmux-app.new" "$APP/Contents/MacOS/gmux-app"
 # Replaced, not overwritten: a running service keeps its old copy.
 cp target/release/gmux "$APP/Contents/MacOS/gmux.new"
 mv "$APP/Contents/MacOS/gmux.new" "$APP/Contents/MacOS/gmux"
 cp app/Info.plist "$APP/Contents/Info.plist"
+VERSION=${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' crates/gmux/Cargo.toml | head -1)}
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
 xcrun actool app/gmux.icon --compile "$APP/Contents/Resources" --app-icon gmux --platform macosx --target-device mac \
   --minimum-deployment-target 26.0 --output-partial-info-plist /dev/null --errors --warnings >/dev/null
 rsync -a --delete .deps/kit/share/ghostty .deps/kit/share/terminfo "$APP/Contents/Resources/"
 cp .deps/ghostty/LICENSE "$APP/Contents/Resources/ghostty-LICENSE.txt"
-codesign --force --sign - "$APP/Contents/MacOS/gmux"
-codesign --force --sign - "$APP"
+# SIGN: a Developer ID for a release, nobody for a build to try.
+if [ -n "$SIGN" ]; then set -- --timestamp --options runtime --entitlements app/gmux.entitlements; else set --; fi
+codesign --force --sign "${SIGN:--}" "$@" --identifier cloud.souris.gmux.service "$APP/Contents/MacOS/gmux"
+codesign --force --sign "${SIGN:--}" "$@" "$APP"
 echo "built $APP"

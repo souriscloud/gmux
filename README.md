@@ -39,6 +39,7 @@ folder and a profile: variables such as `CLAUDE_CONFIG_DIR` for its sessions.
 | ⌃⇧⌘ ↑↓ | move the tab |
 | ⌥⌘⏎ | answer the next one that is blocked in a small window, wherever you are |
 | ⌘F, ⌘G, ⇧⌘G | find in this terminal; `find text` in ⌘K looks in all |
+| ⌘R, ⇧⌘R | name and colour: session, split, group, space (Tab goes from one to the next, ↑↓ colour) |
 | ⌘, | features on and off |
 | ⌘Q, ⌥⌘Q | close to the menu bar, quit; sessions run on |
 
@@ -55,6 +56,14 @@ command is not run a second time by itself. Work that was cut off is marked, and
 goes on by itself only if you switch that on. A missing folder, conversation or
 program is said and nothing else is touched; a damaged file of ours is put aside
 as `*.damaged-*` and the last good one is used.
+
+The app looks for a newer release every six hours, takes only one signed by the
+same developer, and swaps itself for it: at once while its window is closed,
+otherwise when you click. Sessions run on, as the service is another program.
+While the repository is private it asks `gh` for access.
+
+To release: raise the version in `crates/gmux/Cargo.toml`, commit, push, and run
+`scripts/release.sh`. It builds, signs, notarizes and publishes.
 
 `tests/scene.py` fills a service with made-up agents; `GMUX_TEST=walk` runs the
 app through them.

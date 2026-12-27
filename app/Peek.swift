@@ -255,12 +255,14 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
 final class Notice: NSView {
     private let text = NSTextField(wrappingLabelWithString: ""), close = NSButton()
     private var none: NSLayoutConstraint!
+    private let onClick: (() -> Void)?, onClose: () -> Void
 
-    init() {
+    init(_ color: NSColor = .systemRed, onClick: (() -> Void)? = nil, onClose: @escaping () -> Void = { Service.change(["dismiss"]) }) {
+        (self.onClick, self.onClose) = (onClick, onClose)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 9
-        layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.25).cgColor
+        layer?.backgroundColor = color.withAlphaComponent(0.25).cgColor
         text.font = .systemFont(ofSize: 11)
         text.maximumNumberOfLines = 9
         text.isSelectable = false
@@ -295,5 +297,7 @@ final class Notice: NSView {
         none.isActive = t.isEmpty
     }
 
-    @objc private func dismiss() { Service.change(["dismiss"]) }
+    override func mouseUp(with e: NSEvent) { if bounds.contains(convert(e.locationInWindow, from: nil)) { onClick?() } }
+    override func mouseDown(with _: NSEvent) {}
+    @objc private func dismiss() { onClose() }
 }

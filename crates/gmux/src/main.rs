@@ -220,7 +220,7 @@ fn main() {
     match run(args.into_iter()) {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            eprintln!("gmux: {e}");
+            { let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("gmux: {e}\n")); }
             std::process::exit(1);
         }
     }

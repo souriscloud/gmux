@@ -108,11 +108,14 @@ extension Controller {
                 guard let p = Int(q.replacingOccurrences(of: "%", with: "")), (8...92).contains(p) else { return [] }
                 return [Entry(self.icon("arrow.left.and.right"), "Make this part \(p)%", .run { self.stage.take(p) })]
             },
-            Verb(names: ["rename", "name"], usage: "rename [name]", help: "name this session") { q in
-                guard let f, !q.isEmpty else { return [] }
-                return [Entry(self.icon("pencil"), "Rename to “\(q)”", .run { Service.change(["rename", String(f), q]) })]
+            Verb(names: ["rename", "name"], usage: "rename [split, group, space] [name]", help: "name the session or what it is in") { q in
+                self.scoped(q, [("session", f, { Service.change(["rename", String($0), $1]) }), ("split", t?.isSplit == true ? t?.id : nil, self.naming), ("group", l.group(of: t?.id)?.id, self.naming), ("space", s?.id, self.naming)]) { what, name, done in
+                    name.isEmpty ? [] : [Entry(self.icon("pencil"), "Name the \(what) “\(name)”", .run { done(name) })]
+                }
             },
-            Verb(names: ["color", "colour"], usage: "color [name or #rrggbb]", help: "colour this tab") { q in t.map { t in self.paint(q, "Tab") { Service.edit("set", ["id": t.id, "color": $0]) } } ?? [] },
+            Verb(names: ["color", "colour"], usage: "color [group, space] [name or #rrggbb]", help: "colour this tab or what it is in") { q in
+                self.scoped(q, [("tab", t?.id, self.colouring), ("group", l.group(of: t?.id)?.id, self.colouring), ("space", s?.id, self.colouring)], all: false) { what, name, done in self.paint(name, what.capitalized, done) }
+            },
             Verb(names: ["tint"], usage: "tint [name or #rrggbb]", help: "colour this space") { q in s.map { s in self.paint(q, "Space") { Service.edit("set", ["id": s.id, "color": $0]) } } ?? [] },
             Verb(names: ["icon"], usage: "icon [emoji or symbol]", help: "icon of this space") { q in s.map { s in self.icons { Service.edit("set", ["id": s.id, "icon": $0]) }.entries(q) } ?? [] },
             Verb(names: ["mute"], usage: "mute [tab, group, space] [finished, all, off]", help: "quieten the signs") { q in
@@ -132,6 +135,17 @@ extension Controller {
             Verb(names: ["set", "option"], usage: "set [feature]", help: "switch features on and off") { Entry.filter($0, self.options()) },
         ]
         return all
+    }
+
+    private func naming(_ id: Int, _ n: String) { Service.edit("set", ["id": id, "name": n]) }
+    private func colouring(_ id: Int, _ c: String) { Service.edit("set", ["id": id, "color": c]) }
+
+    /// `group Shop` means the group; `Shop` the first that is there, and with `all` the others below.
+    private func scoped(_ q: String, _ all: [(String, Int?, (Int, String) -> Void)], all every: Bool = true, _ make: (String, String, @escaping (String) -> Void) -> [Entry]) -> [Entry] {
+        let have = all.compactMap { n, id, f in id.map { id in (n, { (s: String) in f(id, s) }) } }
+        let part = q.split(separator: " ", maxSplits: 1).map(String.init)
+        let named = part.first.flatMap { p in have.first { $0.0 == p.lowercased() } }.map { make($0.0, part.count > 1 ? part[1] : "", $0.1) } ?? []
+        return named + (named.isEmpty || every ? (every ? have : Array(have.prefix(1))).flatMap { make($0.0, q, $0.1) } : [])
     }
 
     /// Asked in the background; the list fills when the answer is there.

@@ -71,6 +71,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
             _ = add("Start Service", #selector(start))
         }
         add("Open at Login", #selector(login)).state = SMAppService.mainApp.status == .enabled ? .on : .off
+        if let v = c.updater.ready?.version { _ = add("Restart gmux to Update to \(v)", #selector(Controller.updateNow), c) } else { _ = add("Check for Updates… (\(Updater.version))", #selector(Controller.checkForUpdates), c) }
         m.addItem(.separator())
         _ = add("Quit gmux, Keep Sessions Running", #selector(quit))
     }

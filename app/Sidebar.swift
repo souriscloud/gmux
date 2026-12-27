@@ -47,6 +47,8 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
     private let icon = NSButton(), name = NSTextField(labelWithString: ""), plus = NSButton()
     let spaces: SpaceBar
     private let elsewhere = Elsewhere(), notice = Notice()
+    private lazy var fresh = Notice(.systemGreen, onClick: { [weak self] in self?.c.updateNow() }, onClose: { [weak self] in self?.offer(nil) })
+    func offer(_ text: String?) { fresh.set(text.map { [$0] } ?? []) }
 
     init(_ c: Controller) {
         self.c = c
@@ -93,10 +95,13 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
             b.target = self
             b.contentTintColor = .secondaryLabelColor
         }
-        for v in [icon, name, plus, scroll, notice, elsewhere, spaces] as [NSView] {
+        for v in [icon, name, plus, scroll, fresh, notice, elsewhere, spaces] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
+        let twice = NSClickGestureRecognizer(target: self, action: #selector(renameSpace))
+        twice.numberOfClicksRequired = 2
+        name.addGestureRecognizer(twice)
         let top = safeAreaLayoutGuide.topAnchor
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14), icon.topAnchor.constraint(equalTo: top, constant: 6),
@@ -106,7 +111,8 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
             plus.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), plus.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
             plus.widthAnchor.constraint(equalToConstant: 22), plus.heightAnchor.constraint(equalToConstant: 22),
             scroll.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 8), scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor), scroll.bottomAnchor.constraint(equalTo: notice.topAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor), scroll.bottomAnchor.constraint(equalTo: fresh.topAnchor),
+            fresh.leadingAnchor.constraint(equalTo: elsewhere.leadingAnchor), fresh.trailingAnchor.constraint(equalTo: elsewhere.trailingAnchor), fresh.bottomAnchor.constraint(equalTo: notice.topAnchor, constant: -4),
             notice.leadingAnchor.constraint(equalTo: elsewhere.leadingAnchor), notice.trailingAnchor.constraint(equalTo: elsewhere.trailingAnchor), notice.bottomAnchor.constraint(equalTo: elsewhere.topAnchor, constant: -4),
             elsewhere.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), elsewhere.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             elsewhere.bottomAnchor.constraint(equalTo: spaces.topAnchor),
@@ -193,6 +199,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
         }
     }
 
+    @objc private func renameSpace() { c.style.open(.space) }
     @objc private func renamed() {
         guard rows.indices.contains(table.clickedRow) else { return }
         let r = rows[table.clickedRow]
@@ -200,7 +207,11 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
             // The first click of the two folded or unfolded it: undo that.
             Service.edit("set", ["id": r.item.id, "collapsed": !r.item.collapsed])
         }
-        c.palette.open(r.kind == .tab || r.kind == .pane ? c.renameSession(r.session!) : c.rename(r.item), over: window)
+        switch r.kind {
+        case .group: c.style.open(.group, item: r.item)
+        case .tab, .pane: c.style.open(.session, part: r.session)
+        default: c.style.open(.split, item: r.item)
+        }
     }
 
     func menuNeedsUpdate(_ m: NSMenu) {

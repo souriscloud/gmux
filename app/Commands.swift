@@ -50,6 +50,7 @@ extension Controller {
         ("carry_on", "Continue interrupted work by itself", "tells agents that were cut off by a restart to go on"),
         ("notify", "Notifications", "while gmux is not in front"),
         ("git", "Branch and changed files", "in the title and in splits"),
+        ("update", "Update by itself", "at once while the window is closed, otherwise when you say so"),
         ("finished", "Finished work calls for you", "off: only approvals, questions and errors do"),
         ("elsewhere", "Banner for other spaces", "over the space icons"),
         ("animation", "Animations", "spinners, pulses and slides"),
@@ -95,7 +96,9 @@ extension Controller {
         for (i, s) in world.layout.spaces.enumerated() where s.id != current?.id { c.append(Command("arrow.right.square", "Go to Space “\(s.name)”", i < 9 ? "⌃\(i + 1)" : "") { self.go(s.id) }) }
         c += [
             Command("sidebar.left", "Show or Hide Sidebar", "⌃⌘S") { NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil) },
+            Command("pencil.and.outline", "Name and Colour…", "⌘R", also: "rename title color session split group space tab") { self.nameIt() },
             Command("gearshape", "Settings…", "⌘,", also: "options features preferences on off", page: settingsPage()),
+            updater.ready.map { Command("arrow.down.circle.fill", "Restart gmux to Update to \($0.version)", also: "upgrade install") { self.updateNow() } } ?? Command("arrow.down.circle", "Check for Updates…", also: "version upgrade") { self.checkForUpdates() },
             Command("questionmark.circle", "Commands You Can Write", also: "help verbs", page: Page("Commands") { self.help($0) }),
             Command("xmark.circle.fill", "End All Sessions…", "⌥⌘W", also: "quit kill stop close everything") { self.end(self.world.sessions.map(\.id)) },
         ]
@@ -173,7 +176,7 @@ extension Controller {
         let i = world.layout.spaces.firstIndex { $0.id == s.id } ?? 0
         func set(_ k: String, _ v: String) { Service.edit("set", ["id": s.id, k: v]) }
         var c = [
-            Command("pencil", "Rename Space…", page: .ask("Name of the space", s.name, verb: "Rename to") { set("name", $0) }),
+            Command("pencil", "Rename Space…", page: rename(s)),
             Command("paintpalette", "Space Colour…", also: "color theme", page: colours("Colour for “\(s.name)”", s.color, none: false) { set("color", $0) }),
             Command("face.smiling", "Space Icon…", also: "emoji picture image symbol", page: icons { set("icon", $0) }),
             Command("bell.slash", "Mute Space…", also: "silence quiet", page: mutePage(s.id, "Space", s.mute)),
@@ -223,6 +226,8 @@ extension Controller {
     func rename(_ i: Item) -> Page {
         .ask(i.group ? "Name of the group" : "Name of the split", i.name, verb: "Rename to", empty: i.group ? nil : "Name it after its sessions") { Service.edit("set", ["id": i.id, "name": $0]) }
     }
+
+    func rename(_ s: Space) -> Page { .ask("Name of the space", s.name, verb: "Rename to") { Service.edit("set", ["id": s.id, "name": $0]) } }
 
     func renameSession(_ id: Int) -> Page {
         .ask("Name of the session", session(id)?.name ?? "", verb: "Rename to", empty: "Name it after its folder") { Service.change(["rename", String(id), $0]) }

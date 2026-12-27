@@ -24,6 +24,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let header = Header()
     private(set) lazy var peek = Peek()
     let notifier = Notifier()
+    let updater = Updater()
+    private(set) lazy var style = Style(self)
     private let empty = NSTextField(labelWithString: "")
 
     var current: Space? { world.layout.space(spaceID) ?? world.layout.spaces.first }
@@ -41,6 +43,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_: Notification) {
         menu()
+        bar = MenuBar(self)     // before the window: that may become key at once
         Ghostty.shared.onAction = { [weak self] in self?.handle($0) ?? false }
         stage.onFocus = { [weak self] in self?.focus($0) }
         stage.onClose = { [weak self] in self?.end([$0]) }
@@ -110,7 +113,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         window.appearance = NSAppearance(named: .darkAqua)
         window.center()
-        if Controller.test == nil {
+        if Updater.background {
+            if Controller.test == nil { window.setFrameAutosaveName("main") }
+            NSApp.setActivationPolicy(.accessory)
+        } else if Controller.test == nil {
             window.setFrameAutosaveName("main")
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -119,10 +125,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if !window.isOpaque { ghostty_set_window_background_blur(Ghostty.shared.app, Unmanaged.passUnretained(window).toOpaque()) }
 
-        bar = MenuBar(self)
         folders.refresh()
         service.onWorld = { [weak self] in self?.update($0) }
         service.watch()
+        startUpdates()
         startTest()
     }
 
@@ -337,6 +343,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func nextHere() { if let s = waiting(here: true).first { select(session: s.id) } else { NSSound.beep() } }
     @objc func nextElsewhere() { if let s = waiting(here: false).first { select(session: s.id) } else { NSSound.beep() } }
     @objc func answerNext() { if let s = wanting(world.sessions).first(where: { $0.doing.blocked && !isSeen($0.id) && $0.id != peek.session }) { answer(s.id) } else { NSSound.beep() } }
+    @objc func nameIt() { style.open() }
+    @objc func nameSpace() { style.open(.space) }
     @objc func find() { stage.find() }
     @objc func findNext() { stage.search.step(false) }
     @objc func findPrevious() { stage.search.step(true) }
@@ -427,6 +435,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
     @objc func closeToMenuBar() { window.performClose(nil) }
+    func applicationWillTerminate(_: Notification) { updater.install() }
     func reallyQuit() { NSApp.terminate(nil) }
 
     func windowDidBecomeKey(_: Notification) { keyChanged(true) }
@@ -462,6 +471,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         func arrow(_ k: Int) -> String { String(UnicodeScalar(k)!) }
         let (up, down, left, right) = (arrow(NSUpArrowFunctionKey), arrow(NSDownArrowFunctionKey), arrow(NSLeftArrowFunctionKey), arrow(NSRightArrowFunctionKey))
         add("gmux", [
+            item("About gmux", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), item("Check for Updates…", #selector(checkForUpdates), ""), .separator(),
             item("Command Palette…", #selector(commands), "k"), item("Settings…", #selector(settings), ","), .separator(), item("Hide gmux", #selector(NSApplication.hide), "h"),
             item("Close to Menu Bar", #selector(closeToMenuBar), "q"), item("Quit gmux, Keep Sessions Running", #selector(NSApplication.terminate), "q", [.command, .option]),
         ])
@@ -471,7 +481,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item("End All in This Space…", #selector(endSpace), ""), item("End All Sessions…", #selector(endAll), "w", [.command, .option]),
         ])
         add("Edit", [item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll), "a"), .separator(),
-                     item("Find…", #selector(find), "f"), item("Find Next", #selector(findNext), "g"), item("Find Previous", #selector(findPrevious), "g", [.command, .shift])])
+                     item("Find…", #selector(find), "f"), item("Find Next", #selector(findNext), "g"), item("Find Previous", #selector(findPrevious), "g", [.command, .shift]), .separator(),
+                     item("Name and Colour…", #selector(nameIt), "r"), item("Name and Colour of the Space…", #selector(nameSpace), "r", [.command, .shift])])
         add("Space", [
             item("New Space…", #selector(addSpace), "n", [.command, .shift]), item("Next Space", #selector(nextSpace), right, [.command, .control]), item("Previous Space", #selector(previousSpace), left, [.command, .control]), .separator(),
         ] + (1...9).map { item("Space \($0)", #selector(gotoSpace(_:)), String($0), .control, tag: $0 - 1) })

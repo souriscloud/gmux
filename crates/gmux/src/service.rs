@@ -148,7 +148,7 @@ fn save(name: &str, what: &impl serde::Serialize) {
 
 /// Shown in the window until dismissed. Never while the state is locked.
 fn problem(text: String) {
-    eprintln!("gmux: {text}");
+    { let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("gmux: {text}\n")); }
     let mut st = state();
     if !st.problems.contains(&text) {
         st.problems.push(text);
@@ -1089,7 +1089,7 @@ fn serve_client(mut conn: UnixStream) -> io::Result<()> {
 
 fn thread(f: impl FnOnce() + Send + 'static) {
     if let Err(e) = std::thread::Builder::new().stack_size(512 << 10).spawn(f) {
-        eprintln!("gmux: cannot start a thread: {e}");
+        { let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("gmux: cannot start a thread: {e}\n")); }
     }
 }
 

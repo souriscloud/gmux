@@ -289,6 +289,14 @@ extension Controller {
         check("shows its terminal", "true", {}, { [self] in String(session(n("orbit"))?.attached ?? false) })
         check("command W there", "2 false", { _ = self.peek.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!) }, { [self] in "\(["orbit", "web"].filter { session(n($0)) != nil }.count) \(peek.isVisible)" })
         check("goes once answered", "true false", { self.answer(n("orbit")); let was = self.peek.isVisible; mark = was ? 1 : 0; tell("orbit", "working") }, { [self] in "\(mark == 1) \(peek.isVisible)" })
+        // Naming and colouring in one small panel.
+        check("name and colour", "Session", { self.select(session: n("notes")); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { key("r", .command) } }, { [self] in style.isVisible ? style.kind?.rawValue ?? "-" : "-" })
+        var before = ""
+        func hue() -> String { world.layout.tab(with: n("notes"))?.color ?? "-" }
+        check("colour at once", "true", { before = hue(); if self.tab?.isSplit == true { self.style.press(#selector(NSResponder.insertTab(_:))) }; self.style.press(#selector(NSResponder.moveDown(_:))) }, { String(hue() != before) })
+        check("escape undoes it", "true false", { self.style.press(#selector(NSResponder.cancelOperation(_:))) }, { [self] in "\(hue() == before) \(style.isVisible)" })
+        check("space by name", "Den blue", { self.style.open(.space); self.style.write("Den"); self.style.press(#selector(NSResponder.insertNewline(_:))) }, { [self] in "\(current?.name ?? "") \(current?.color ?? "")" })
+        check("written", "Home", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("rename space Home"); self.palette.press() }, { [self] in current?.name ?? "" })
         // Notifications: only what is new, and only while away.
         var gone = true
         func news() -> [Int] { notifier.update(wanting(world.sessions).filter { !isSeen($0.id) }, on: world.layout.on("notify"), away: { gone }, still: { _ in nil }) }
@@ -342,12 +350,20 @@ check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group
     func tryPeek() {
         if let s = world.sessions.first(where: { !$0.doing.blocked }) { select(session: s.id) }
         answerNext()
-        print("window", peek.windowNumber, window.windowNumber)
+        style.open()
+        print("window", peek.windowNumber, style.number)
         fflush(stdout)
     }
 
+    /// Lets the updater do its work, and says who runs.
+    func tryUpdate() {
+        guard Controller.test == "update" else { return }
+        window.orderOut(nil)
+        NSLog("gmux-test runs %@ background %@ sessions %d", Updater.version, String(Updater.background), world.sessions.count)
+    }
+
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "update": (0.5, tryUpdate), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 
