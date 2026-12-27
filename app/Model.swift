@@ -10,6 +10,9 @@ struct World: Decodable {
 struct Layout: Decodable, Equatable {
     var spaces: [Space] = []
     var options: [String: Bool] = [:]
+    /// Lines kept above a terminal, if that was changed.
+    var history: Int?
+    var lines: Int { history ?? 50_000 }
 
     init(spaces: [Space] = []) { self.spaces = spaces }
     func on(_ option: String) -> Bool { options[option] ?? (option != "carry_on") }

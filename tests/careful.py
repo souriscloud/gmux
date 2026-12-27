@@ -191,7 +191,7 @@ def files():
     all = [threading.Thread(target=go) for _ in range(12)]
     for t in all: t.start()
     for t in all: t.join()
-    kids = subprocess.run(["pgrep", "-P", str(service_pid()), "sleep"], capture_output=True, text=True).stdout.split()
+    kids = subprocess.run(["pgrep", "-P", str(service_pid(DIR + "/s.keep.sock")), "sleep"], capture_output=True, text=True).stdout.split()
     out = subprocess.run(["lsof", "-n", "-P", "-p", ",".join(kids)], capture_output=True, text=True).stdout.splitlines()
     extra = [x for x in out if re.search(r"\s([3-9]|\d\d+)[urw]?\s+(CHR|unix|REG|KQ|PIPE)", x)]
     assert len(kids) == 144 and not extra, (len(kids), extra[:5])

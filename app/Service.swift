@@ -43,6 +43,8 @@ struct ServiceStatus: Decodable {
     let bytes: Int64
     /// It runs, but does not answer.
     var hung: Bool?
+    /// Files of the programs behind it, which must stay where they are.
+    var uses: [String]?
 }
 
 /// Says something that needs no decision, or one that `button` stands for.
@@ -104,33 +106,57 @@ final class Service {
         }
     }
 
-    static func stop(thenStart: Bool = false) {
+    static func stop() {
         running.withLock { stopped = true }
+        DispatchQueue.global().async { run(["stop"]) }
+    }
+
+    /// Another one in its place; `gentle` only if every program goes on.
+    static func restart(gentle: Bool, _ done: @escaping (_ failed: String?) -> Void) {
         DispatchQueue.global().async {
-            run(["stop"])
-            if thenStart { start() }
+            let r = run(["restart"] + (gentle ? ["--gentle"] : []))
+            DispatchQueue.main.async { done(r.code == 0 ? nil : r.out) }
         }
     }
 
     /// Blocks in read(), so watching costs nothing while nothing happens.
     func watch() {
         Thread.detachNewThread { [weak self] in
-            // After an update the old service keeps running for the sake of its
-            // sessions. With none, nothing is lost by replacing it.
-            let s = Service.status()
-            if let s, !s.current, s.sessions == 0, !(s.hung ?? false) { Service.run(["stop"]) }
-            // An old service needs the copy it came from, see `Updater.kept`.
-            if s.map({ !($0.hung ?? false) && ($0.current || $0.sessions == 0) }) ?? true { try? FileManager.default.removeItem(at: Updater.kept) }
+            // After an update this version's service takes over from the old
+            // one, and the programs go on. One from before 0.8.1 cannot do
+            // that and stays for the sake of its sessions, if it has any.
+            if let s = Service.status(), !s.current, !(s.hung ?? false), Service.run(["restart", "--gentle"]).code != 0, s.sessions == 0 { Service.run(["stop"]) }
+            var tidied = false
             while let self {
                 Service.running.withLock { while Service.stopped { Service.running.wait() } }
                 // Also starts the service if it is not running.
-                Service.run(["ls"], env: Service.terminal)
-                self.follow()
-                DispatchQueue.main.async { self.onWorld(World()) }
-                Thread.sleep(forTimeInterval: 0.5)
+                let there = Service.run(["ls"], env: Service.terminal).code == 0
+                if !tidied, there {
+                    tidied = true
+                    Service.tidy()
+                }
+                if there { self.follow() }
+                // Another service may be there in a moment, with the same
+                // programs: then nothing has happened, see `next`.
+                self.broken = true
+                if !there || Service.isStopped { DispatchQueue.main.async { self.onWorld(World()) } }
+                Thread.sleep(forTimeInterval: there ? 0.1 : 0.5)
             }
         }
     }
+
+    /// Replaced apps go once nothing runs from them any more, see `Updater.kept`.
+    private static func tidy() {
+        guard let uses = status()?.uses else { return }
+        for d in (try? FileManager.default.contentsOfDirectory(atPath: Updater.kept.path)) ?? [] where !uses.contains(where: { $0.contains("/replaced/\(d)/") }) {
+            try? FileManager.default.removeItem(at: Updater.kept.appendingPathComponent(d))
+        }
+    }
+
+    /// Only on the thread that watches: the connection ended since the last
+    /// list, and which programs were on that.
+    private var broken = false
+    private var programs: Set<Int32> = []
 
     private func follow() {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -159,6 +185,9 @@ final class Service {
         let len = Int(head[1]) | Int(head[2]) << 8 | Int(head[3]) << 16 | Int(head[4]) << 24
         guard let data = read(fd, len) else { return false }
         guard head[0] == 14, let w = Service.world(Data(data)) else { return true }
+        let now = Set(w.sessions.map(\.pid))
+        if broken, programs.isDisjoint(with: now) { DispatchQueue.main.async { self.onWorld(World()) } }
+        (broken, programs) = (false, now)
         let waiting = latest.withLock { l in
             defer { l = w }
             return l != nil

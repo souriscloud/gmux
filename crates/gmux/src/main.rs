@@ -3,6 +3,7 @@ mod client;
 mod dirs;
 mod fresh;
 mod git;
+mod keep;
 mod layout;
 mod meter;
 mod pipe;
@@ -37,7 +38,15 @@ gmux refresh                                a new version of Claude for the sess
                                             says which were left alone, and why
 gmux stop                                   end the service; agents and shells are opened
                                             again when it next starts
+gmux restart [--gentle]                     another service, programs go on;
+                                            --gentle: only if nothing is in the way
 gmux serve                                  run the service (starts by itself)";
+
+fn program_file(pid: i32) -> Option<String> {
+    let mut b = vec![0u8; 4096];
+    let n = unsafe { libc::proc_pidpath(pid, b.as_mut_ptr() as _, 4096) };
+    (n > 0).then(|| String::from_utf8_lossy(&b[..n as usize]).into_owned())
+}
 
 /// An agent the way it would run if typed into a new terminal window.
 fn login(agent: &str, place: &layout::Place) -> io::Result<Vec<String>> {
@@ -58,8 +67,13 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
     }
     match first.as_deref() {
         Some("serve") => {
-            client::stand_alone();
+            client::stand_alone(c"serve");
             service::run()?
+        }
+        Some("keep") => {
+            // It starts the programs, so macOS asks in its name.
+            client::stand_alone(c"keep");
+            keep::run()?
         }
         Some("new") => {
             let (mut name, mut cwd, mut command, mut size) = (None, std::env::current_dir()?, Vec::new(), client::size());
@@ -199,6 +213,7 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
             }
             out.flush()?;
         }
+        Some("restart") => client::restart(args.next().as_deref() == Some("--gentle"))?,
         Some("stop") => client::stop()?,
         Some("status") => {
             // Never starts the service, only looks.
@@ -206,16 +221,22 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
                 println!("{{}}");
                 return Ok(0);
             };
+            // The programs that must stay where they are.
+            let uses: Vec<String> = [Some(pid), keep::pid()].into_iter().flatten().filter_map(program_file).collect();
             let soon = Some(std::time::Duration::from_secs(1));
             let Ok(list) = client::ask_for(&Request::List, soon) else {
-                println!("{}", serde_json::json!({ "pid": pid, "version": "?", "current": true, "sessions": 0, "bytes": 0, "hung": true }));
+                println!("{}", serde_json::json!({ "pid": pid, "version": "?", "current": true, "sessions": 0, "bytes": 0, "hung": true, "uses": uses }));
                 return Ok(0);
             };
             let sessions = list.sessions.unwrap_or_default().len();
             let version = client::ask_for(&Request::Version, soon).ok().and_then(|r| r.text).unwrap_or("older".into());
-            let mut u: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, &mut u as *mut _ as _) };
-            println!("{}", serde_json::json!({ "pid": pid, "version": version, "current": version == env!("CARGO_PKG_VERSION"), "sessions": sessions, "bytes": u.ri_phys_footprint }));
+            // Both processes, that is what sessions cost.
+            let bytes: u64 = [Some(pid), keep::pid()].into_iter().flatten().map(|p| {
+                let mut u: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+                unsafe { libc::proc_pid_rusage(p, libc::RUSAGE_INFO_V4, &mut u as *mut _ as _) };
+                u.ri_phys_footprint
+            }).sum();
+            println!("{}", serde_json::json!({ "pid": pid, "version": version, "current": version == env!("CARGO_PKG_VERSION"), "sessions": sessions, "bytes": bytes, "uses": uses }));
         }
         Some("watch") => {
             let mut c = client::connect()?;

@@ -11,6 +11,8 @@ use std::io::{self, Read, Write};
 pub const REQUEST: u8 = 1;
 pub const INPUT: u8 = 2;
 pub const RESIZE: u8 = 3;
+/// All that was typed before a PAUSE has been sent.
+pub const PAUSED: u8 = 4;
 /// Service → client.
 pub const REPLY: u8 = 10;
 pub const OUTPUT: u8 = 11;
@@ -18,10 +20,16 @@ pub const EXIT: u8 = 12;
 /// Another client took the session over.
 pub const TAKEN: u8 = 13;
 pub const SESSIONS: u8 = 14;
+/// Which program it is (process number, i32), before the first OUTPUT.
+pub const PROGRAM: u8 = 15;
+/// The service was told to stop: not worth waiting for.
+pub const STOPPED: u8 = 16;
+/// Keep what is typed: 1, or go on: 0. Another service is about to take over.
+pub const PAUSE: u8 = 17;
 
 const MAX_FRAME: usize = 256 << 20;
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Size {
     pub cols: u16,
     pub rows: u16,
@@ -71,6 +79,8 @@ pub enum Request {
     /// Puts the installed version of Claude under every session that can take
     /// it now, and says what became of each.
     Refresh,
+    /// Gives all sessions to the service of this program and ends.
+    HandOver { exe: std::path::PathBuf },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -178,6 +188,12 @@ pub fn read_frame(r: &mut impl Read, body: &mut Vec<u8>) -> io::Result<Option<u8
     body.resize(len, 0);
     r.read_exact(body)?;
     Ok(Some(head[0]))
+}
+
+impl Default for Size {
+    fn default() -> Size {
+        Size { cols: 120, rows: 36, width: 0, height: 0 }
+    }
 }
 
 impl Size {

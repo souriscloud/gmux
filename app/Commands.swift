@@ -73,8 +73,25 @@ extension Controller {
         }
     }
 
+    /// How much there is to scroll back to.
+    func historyPage() -> Page {
+        Page("Lines to Keep, or a Number") { [self] q in
+            let now = world.layout.lines
+            func entry(_ n: Int, _ d: String) -> Entry {
+                Entry(NSImage(systemSymbolName: n == now ? "checkmark.circle.fill" : "text.line.first.and.arrowtriangle.forward", accessibilityDescription: nil), "\(n.formatted()) lines", n == now ? "now" : d, .run { Service.edit("history", ["lines": n]) })
+            }
+            let digits = q.filter(\.isNumber)
+            if let n = Int(digits), n > 0 { return [entry(min(max(n, 100), 1_000_000), "for every session")] }
+            // The one that is set first: a careless Return then changes nothing.
+            return [entry(now, "")] + [(10_000, "least memory"), (25_000, ""), (50_000, "as it comes"), (100_000, ""), (250_000, "days of output")].filter { $0.0 != now }.map(entry)
+        }
+    }
+
     func settingsPage() -> Page {
-        let p = Page("Settings") { [self] in Entry.filter($0, options()) }
+        let p = Page("Settings") { [self] in
+            let i = NSImage(systemSymbolName: "arrow.up.and.down.text.horizontal", accessibilityDescription: nil)
+            return Entry.filter($0, options() + [Entry(i, "Scrollback", "\(world.layout.lines.formatted()) lines", also: "history length lines buffer settings", .page(historyPage()))])
+        }
         p.hint = "⏎ on or off"
         return p
     }

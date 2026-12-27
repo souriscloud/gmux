@@ -17,6 +17,7 @@ run unit cargo test -q; run walk bash tests/walk.sh "$APP"
 for t in check restart refresh stress; do run $t python3 tests/e2e.py $t; done
 run careful python3 tests/careful.py
 wait; show unit walk check restart refresh stress careful
+run keep python3 tests/keep.py; wait; show keep
 export ROUNDS=${ROUNDS:-6} SECS=${SECS:-4}
 run stall python3 tests/stall.py; run soak python3 tests/soak.py
 wait; show stall soak
@@ -25,6 +26,6 @@ wait; show soak-app
 run measure python3 tests/e2e.py measure
 wait; show measure; cat "$L/measure"
 [ "$(reports)" = "$WAS" ] || { echo "BAD  a new crash report in ~/Library/Logs/DiagnosticReports"; BAD=1; }
-pgrep -lf "release/gmux serve|gmux-(walk|soak|e2e|all)" && { echo "BAD  left running"; BAD=1; }
+pgrep -lf "release/gmux (serve|keep)|gmux-(walk|soak|e2e|all)" && { echo "BAD  left running"; BAD=1; }
 [ $BAD = 0 ] && { rm -r "$L"; echo "all good"; } || echo "see $L"
 exit $BAD

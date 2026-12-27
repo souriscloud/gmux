@@ -2,6 +2,7 @@
 //! themselves with OSC 7501; for those that do not, the title, notifications,
 //! progress and the shell's command marks have to do.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,8 @@ use std::time::{Duration, Instant};
 const LONG: Duration = Duration::from_secs(4);
 const RECORDS: usize = 256;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum State {
     #[default]
     Idle,
@@ -44,14 +46,16 @@ impl State {
     }
 }
 
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Record {
     pub state: State,
     pub message: String,
     pub progress: Option<u8>,
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
     /// By id; the program itself has an empty one.
     records: BTreeMap<String, (u64, Record)>,
@@ -60,6 +64,7 @@ pub struct Status {
     reports: bool,
     guess: Record,
     spinning: bool,
+    #[serde(skip)]
     command: Option<Instant>,
 }
 

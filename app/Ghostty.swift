@@ -13,10 +13,26 @@ final class Ghostty {
     var onSearch: (TerminalView, Int?, Int?) -> Void = { _, _, _ in }
     var onAction: (ghostty_action_s) -> Bool = { _ in false }
 
-    private init() {
-        setenv("GHOSTTY_RESOURCES_DIR", Bundle.main.resourcePath! + "/ghostty", 1)
-        guard ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == GHOSTTY_SUCCESS else { fatalError("ghostty_init") }
-        config = ghostty_config_new()
+    /// Lines above the screen, the same as the service keeps.
+    private var lines = Ghostty.saved()
+
+    /// For terminals from now on; those that are open keep what they have.
+    func keep(_ n: Int) {
+        guard n != lines else { return }
+        lines = n
+        config = Ghostty.settings(n)
+        ghostty_app_update_config(app, config)
+    }
+
+    /// Before the service has said anything.
+    private static func saved() -> Int {
+        struct File: Decodable { var history: Int? }
+        let f = ((Service.socketPath as NSString).deletingPathExtension as NSString).appendingPathExtension("layout.json")!
+        return FileManager.default.contents(atPath: f).flatMap { try? JSONDecoder().decode(File.self, from: $0) }?.history ?? Layout().lines
+    }
+
+    private static func settings(_ lines: Int) -> ghostty_config_t? {
+        let config = ghostty_config_new()
         ghostty_config_load_default_files(config)
         ghostty_config_load_recursive_files(config)
         // Ours last. `direct:` skips a shell for every terminal; the
@@ -28,10 +44,20 @@ final class Ghostty {
         wait-after-command = false
         confirm-close-surface = false
         abnormal-command-exit-runtime = 0
+        scrollback-limit-lines = \(lines)
+        scrollback-limit-bytes = unlimited
+        scrollback-compression = true
         """
         try? text.write(toFile: ours, atomically: true, encoding: .utf8)
         ghostty_config_load_file(config, ours)
         ghostty_config_finalize(config)
+        return config
+    }
+
+    private init() {
+        setenv("GHOSTTY_RESOURCES_DIR", Bundle.main.resourcePath! + "/ghostty", 1)
+        guard ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == GHOSTTY_SUCCESS else { fatalError("ghostty_init") }
+        config = Ghostty.settings(lines)
 
         var rt = ghostty_runtime_config_s()
         rt.supports_selection_clipboard = false

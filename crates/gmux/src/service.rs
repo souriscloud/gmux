@@ -4,24 +4,24 @@
 use crate::agents::{self, by_name as agent, Homes, Saved};
 use crate::fresh;
 use crate::git;
+use crate::keep::{self, open_pty};
 use crate::layout::{Layout, Place};
 use crate::meter::{self, Limit, Meter};
 use crate::pipe::{self, Watcher, Window};
 use crate::proto::*;
 use crate::status::{Record, State as Doing, Status};
 use crate::vt::{Effects, Step, Terminal};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use serde::{Deserialize, Serialize};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub fn socket_path() -> PathBuf {
@@ -96,6 +96,42 @@ struct Session {
     /// The program is gone; true once the session may go too.
     over: AtomicBool,
     leave: (Mutex<bool>, Condvar),
+    /// What the keeper was told last, see `Held`.
+    noted: Mutex<String>,
+    /// After a crash: what is above the screen is not ours to show.
+    patched: bool,
+}
+
+/// All that another service needs to go on with a session whose program still
+/// runs. It may come from an older version or a newer one, so nothing in here
+/// is ever required.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Held {
+    name: String,
+    cwd: String,
+    program: String,
+    env: BTreeMap<String, String>,
+    size: Size,
+    started: u64,
+    conversation: (String, PathBuf),
+    plain: bool,
+    kept: BTreeMap<String, String>,
+    problem: Option<(String, Saved)>,
+    was: Option<Saved>,
+    hold: bool,
+    options: Vec<String>,
+    partial: bool,
+    alone: bool,
+    first: bool,
+    meter: Meter,
+    /// By itself, so that one it cannot read costs only this.
+    status: serde_json::Value,
+    title: String,
+    since: u64,
+    front: String,
+    /// See `Renewal`.
+    next: Option<(Vec<String>, String)>,
 }
 
 /// What was written to an agent and may still stand in its field.
@@ -129,6 +165,8 @@ struct Flags {
     /// Counts the pieces of output.
     said: AtomicU64,
     attached: AtomicBool,
+    /// Its window sends nothing more for now, see `hand_over`.
+    paused: AtomicBool,
     /// An agent is in front.
     agent: AtomicBool,
     status: Mutex<Status>,
@@ -256,7 +294,10 @@ fn restore() {
         Some(old)
     });
     let saved = saved.unwrap_or_default();
-    let mut ids: HashSet<u32> = saved.iter().map(|s| s.id).collect();
+    // What runs is not opened again but taken over.
+    let link = keep::there();
+    let held: HashSet<u32> = link.iter().flat_map(|l| l.hello.ids.iter().copied()).collect();
+    let mut ids: HashSet<u32> = saved.iter().map(|s| s.id).chain(held.iter().copied()).collect();
     let read = |t: &str| Layout::load(t, &ids);
     let there = file("layout.json").exists();
     let layout = load("layout.json", read).or_else(|| {
@@ -266,8 +307,9 @@ fn restore() {
     });
     let layout = layout.unwrap_or_else(Layout::new);
     if !layout.on("resume") {
-        ids.clear();
+        ids = held.clone();
     }
+    LINES.store(layout.lines(), Relaxed);
     {
         let mut st = state();
         st.restoring = true;
@@ -279,6 +321,22 @@ fn restore() {
         save_unlocked(st, "layout.backup.json");
     }
     let mut again = ids.clone();
+    let mut crashed = false;
+    for (l, id) in link.iter().flat_map(|l| held.iter().map(move |id| (l, *id))) {
+        match adopt(l, id) {
+            Ok(()) => {
+                crashed |= !l.hello.planned;
+                again.remove(&id);
+            }
+            Err(e) => {
+                keep::release(id);
+                problem(format!("A session could not be taken over: {e}"));
+            }
+        }
+    }
+    if crashed {
+        problem("gmux's background service stopped unexpectedly and was started again. Your programs went on, but what they wrote before may be missing above.".into());
+    }
     for (n, s) in saved.into_iter().filter(|s| ids.contains(&s.id)).enumerate() {
         if !again.remove(&s.id) {
             continue;       // the same number twice
@@ -318,7 +376,7 @@ fn reopen(s: Saved, nth: usize) -> Result<(), String> {
     }
     env.extend(state().layout.target(&place)?.env.clone());
     let homes = Homes::new(&env);
-    let size = Size { cols: 120, rows: 36, width: 0, height: 0 };
+    let size = Size::default();
     let new = |cwd: String, command, conversation: String, problem| {
         create(New { id: Some(s.id), name: Some(s.name.clone()), command, cwd, env: env.clone(), size, place: place.clone(), hold: !s.agent.is_empty() && !s.shell, plain: s.shell || s.agent.is_empty(), conversation, options: s.options.clone(), was: (s.shell && !s.agent.is_empty()).then(|| s.clone()), problem })
     };
@@ -474,7 +532,7 @@ impl Links {
     }
 }
 
-fn set_size(pty: RawFd, s: Size) {
+pub fn set_size(pty: RawFd, s: Size) {
     let ws = libc::winsize { ws_row: s.rows.max(1), ws_col: s.cols.max(1), ws_xpixel: s.width, ws_ypixel: s.height };
     unsafe { libc::ioctl(pty, libc::TIOCSWINSZ, &ws) };
 }
@@ -821,9 +879,9 @@ impl Session {
     }
 
     /// Runs until the program closes the terminal.
-    fn pump(self: Arc<Self>, mut child: std::process::Child) {
+    fn pump(self: Arc<Self>, adopted: bool) {
         let mut buf = vec![0u8; 64 << 10];
-        let (mut quiet, mut read, mut born) = (true, None, Instant::now());
+        let (mut quiet, mut read, mut born, mut snapped) = (!adopted, None, Instant::now(), Instant::now());
         loop {
             if quiet {
                 pipe::ready(self.pty.as_raw_fd(), -1);
@@ -852,21 +910,23 @@ impl Session {
                     self.learn(&mut read);
                     announce();
                     save_sessions();
+                    self.snap();
+                    snapped = Instant::now();
                 }
             }
+            // From here on nothing may get lost, see `hand_over`.
+            let gate = gate();
             let n = match (&self.pty).read(&mut buf) {
                 Ok(n) if n > 0 => n,
                 Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => continue,
                 _ => {
+                    drop(gate);
                     let next = self.renewal.guard().next.take().filter(|_| !*self.leave.0.guard());
                     let Some((command, cwd)) = next else { break };
-                    let _ = child.wait();
-                    match self.again(&command, &cwd) {
-                        Ok(c) => child = c,
-                        Err(e) => {
-                            problem(format!("{} could not be started again: {e}", self.name.get()));
-                            break;
-                        }
+                    keep::wait(self.pid.load(Relaxed));
+                    if let Err(e) = self.again(&command, &cwd) {
+                        problem(format!("{} could not be started again: {e}", self.name.get()));
+                        break;
                     }
                     born = Instant::now();
                     continue;
@@ -905,7 +965,12 @@ impl Session {
             }
             let changed = self.settle(&mut s) || front || renamed;
             let window = s.client.clone();
-            drop(s);
+            drop((s, gate));
+            // One that never pauses must not be forgotten either.
+            if snapped.elapsed() > Duration::from_secs(5) {
+                snapped = Instant::now();
+                self.snap();
+            }
             if let Some(w) = window {
                 w.room();
             }
@@ -913,13 +978,15 @@ impl Session {
                 announce();
             }
         }
-        let end = child.wait().unwrap_or_default();
+        let pid = self.pid.load(Relaxed);
+        let end = if pid > 0 { keep::wait(pid) } else { keep::End::default() };
         // The number may be someone else's from here on.
         self.pid.store(0, Relaxed);
+        keep::release(self.id);
         self.move_on(true);
-        let code = end.code().unwrap_or(-1);
+        let code = end.code;
         // At a shutdown the programs may be stopped a moment before we are.
-        if !*self.leave.0.guard() && (end.signal().is_some() || matches!(code, 129 | 137 | 143)) {
+        if !*self.leave.0.guard() && (end.killed || matches!(code, 129 | 137 | 143)) {
             self.lost.store(true, Relaxed);
             if !self.hold {
                 std::thread::sleep(Duration::from_secs(3));
@@ -942,21 +1009,280 @@ impl Session {
     }
 }
 
+/// What outlives this service, see `keep`.
+impl Session {
+    fn held(&self) -> String {
+        let Face { title, since, front, .. } = self.face.get();
+        let (status, next) = {
+            let r = self.renewal.guard();
+            // The one that is being replaced says nothing that counts.
+            (r.status.clone().unwrap_or_else(|| self.flags.status.guard().clone()), r.next.clone())
+        };
+        let h = Held {
+            name: self.name.get(),
+            cwd: self.cwd.get(),
+            program: self.program.clone(),
+            env: self.env.clone(),
+            size: *self.size.guard(),
+            started: self.started.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            conversation: self.conversation.get(),
+            plain: self.plain,
+            kept: self.kept.clone(),
+            problem: self.problem.clone(),
+            was: self.was.get(),
+            hold: self.hold,
+            options: self.options.get(),
+            partial: self.partial.load(Relaxed),
+            alone: self.alone.load(Relaxed),
+            first: self.first.load(Relaxed),
+            meter: self.meter.get(),
+            status: serde_json::to_value(status).unwrap_or_default(),
+            title,
+            since,
+            front,
+            next,
+        };
+        serde_json::to_string(&h).unwrap_or_default()
+    }
+
+    /// Only what is new. Never waits.
+    fn note(&self) {
+        if self.pid.load(Relaxed) <= 0 {
+            return;
+        }
+        let mut noted = self.noted.guard();
+        let now = self.held();
+        if *noted != now {
+            keep::note(self.id, now.clone(), Vec::new());
+            *noted = now;
+        }
+    }
+
+    /// The screen as it is, for the case that this service crashes.
+    fn snap(&self) {
+        if !self.flags.still.load(Relaxed) {
+            let p = self.screen.guard().vt.picture();
+            keep::note(self.id, String::new(), p);
+        }
+        pack(self.id);
+    }
+}
+
+/// History that nobody looks at is packed after a while, to about a tenth.
+/// One thread for all of them, which sleeps while there is nothing new.
+fn pack(id: u32) {
+    static NEW: (Mutex<BTreeSet<u32>>, Condvar) = (Mutex::new(BTreeSet::new()), Condvar::new());
+    static RUNS: OnceLock<()> = OnceLock::new();
+    RUNS.get_or_init(|| {
+        thread(|| loop {
+            let all = {
+                let mut n = NEW.0.guard();
+                while n.is_empty() {
+                    n = NEW.1.wait(n).unwrap_or_else(|e| e.into_inner());
+                }
+                drop(n);
+                std::thread::sleep(Duration::from_secs(2));
+                std::mem::take(&mut *NEW.0.guard())
+            };
+            for id in all {
+                let Some(s) = state().sessions.get(&id).cloned() else { continue };
+                // A little at a time: someone may be typing.
+                while s.screen.guard().vt.pack() {
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            }
+            extern "C" {
+                fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+            }
+            // What copying it out took is given back, not kept for next time.
+            unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        })
+    });
+    if NEW.0.guard().insert(id) {
+        NEW.1.notify_one();
+    }
+}
+
+/// Closed while everything is handed to another service.
+static GATE: RwLock<()> = RwLock::new(());
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+fn gate() -> RwLockReadGuard<'static, ()> {
+    while LEAVING.load(Relaxed) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    GATE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Gives every session to the keeper, picture and history included, for the
+/// service of `exe` to go on with. This one then ends, and nothing else does.
+fn hand_over(exe: PathBuf) -> Result<(), String> {
+    let Ok(one) = RENEWING.try_lock() else { return Err("Claude is being updated in one of the sessions".into()) };
+    let all: Vec<_> = state().sessions.values().cloned().collect();
+    // What is typed from now on waits in the windows.
+    let pause = |on: u8| all.iter().filter(|s| {
+        s.flags.paused.store(false, Relaxed);
+        s.screen.guard().client.as_ref().is_some_and(|c| c.send(PAUSE, &[on]))
+    }).collect::<Vec<_>>();
+    let windows = pause(1);
+    let begin = Instant::now();
+    while let Some(s) = windows.iter().find(|s| s.flags.attached.load(Relaxed) && !s.flags.paused.load(Relaxed)) {
+        if begin.elapsed() > Duration::from_secs(5) {
+            // What was typed into it could get lost.
+            pause(0);
+            return Err(format!("the window that shows {} does not answer", s.name.get()));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let begin = Instant::now();
+    LEAVING.store(true, Relaxed);
+    let shut = loop {
+        match GATE.try_write() {
+            Ok(g) => break Ok(g),
+            Err(_) if begin.elapsed() > Duration::from_secs(3) => break Err("something is being typed into a session that does not read it".to_string()),
+            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    };
+    let r = shut.and_then(|g| {
+        if let Some(s) = all.iter().find(|s| s.over.load(Relaxed)) {
+            return Err(format!("{} shows why it ended; close it first", s.name.get()));
+        }
+        save_sessions();
+        state().closing = true;
+        let link = if all.is_empty() { None } else { Some(keep::link(give)?) };
+        for s in all.iter().filter(|s| s.pid.load(Relaxed) > 0) {
+            let all = s.screen.guard().vt.replay();
+            link.as_ref().map_or(Ok(()), |l| l.hand_over(s.id, s.held(), all))?;
+        }
+        link.map_or(Ok(()), |l| l.leave(exe))?;
+        Ok(g)
+    });
+    match r {
+        Ok(g) => {
+            std::mem::forget((g, one));
+            thread(|| {
+                // The answer still has to get out.
+                std::thread::sleep(Duration::from_millis(30));
+                std::process::exit(0);
+            });
+            Ok(())
+        }
+        Err(e) => {
+            state().closing = false;
+            LEAVING.store(false, Relaxed);
+            pause(0);
+            Err(e)
+        }
+    }
+}
+
+/// A keeper that does not know our sessions yet.
+fn give(link: &keep::Link) {
+    let all: Vec<_> = state().sessions.values().cloned().collect();
+    for s in all {
+        let pid = s.pid.load(Relaxed);
+        if pid > 0 && !link.hello.ids.contains(&s.id) && link.adopt(s.id, pid, &s.pty).is_ok() {
+            link.note(s.id, s.held());
+        }
+    }
+}
+
+/// The terminals are open here too, so nothing has happened yet; but should
+/// this service go as well, they would be lost.
+pub fn keeper_gone() {
+    thread(|| {
+        std::thread::sleep(Duration::from_millis(200));
+        let needed = { let st = state(); !st.closing && !st.sessions.is_empty() };
+        if needed {
+            if let Err(e) = keep::link(give) {
+                problem(format!("{e}. Sessions go on, but would end with gmux's service."));
+                announce();
+            }
+        }
+    });
+}
+
+/// Goes on with a session whose program ran all the time.
+fn adopt(link: &keep::Link, id: u32) -> Result<(), String> {
+    let (told, picture, pty) = link.take(id)?;
+    let mut h: Held = serde_json::from_str(&told.note).unwrap_or_default();
+    if h.cwd.is_empty() {
+        h.cwd = agents::folder(told.pid).unwrap_or("/".into());
+        (h.name, h.plain) = (folder_name(&h.cwd), true);
+    }
+    h.size = h.size.sane();
+    let planned = link.hello.planned;
+    let mut before = Vec::new();
+    if !planned {
+        // Above the screen, where the rest is missing.
+        before.extend(format!("\x1b[2m(gmux's service was started again here)\x1b[0m\x1b[{}H\n\x1b[H", h.size.rows).bytes());
+    }
+    before.extend(picture);
+    let flags = Arc::new(Flags::default());
+    *flags.status.guard() = serde_json::from_value(h.status.take()).unwrap_or_default();
+    flags.agent.store(!agent(&h.front).is_empty(), Relaxed);
+    let vt = terminal(h.size, pty.as_raw_fd(), &flags, &before);
+    let (title, since, front, next) = (std::mem::take(&mut h.title), h.since, std::mem::take(&mut h.front), h.next.take());
+    let s = session(id, h, pty, told.pid, flags, vt, !planned);
+    {
+        let mut x = s.screen.guard();
+        x.front.group = unsafe { libc::tcgetpgrp(s.pty.as_raw_fd()) };
+        (x.front.name, x.title, x.since, x.now) = (front, title, since, s.flags.status.guard().now());
+        s.show(&x);
+    }
+    s.secret.store(s.asks_secret(), Relaxed);
+    // Something may stand there unsent; an update of the agent then looks twice.
+    *s.wrote.guard() = (Some(Instant::now()), Draft::Open);
+    if next.is_some() {
+        // In the middle of an update of its agent, which has not much time left to end.
+        s.renewal.guard().next = next;
+        let s = s.clone();
+        thread(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            s.renewal.guard().next = None;
+        });
+    }
+    let m = s.meter.get();
+    if !m.limits.is_empty() {
+        let a = s.info().agent;
+        state().limits.insert((a.clone(), s.account(&a)), m.limits);
+    }
+    if !planned {
+        // Programs draw themselves again when the size changes.
+        let s = s.clone();
+        thread(move || {
+            for less in [1, 0] {
+                {
+                    let z = s.size.guard();
+                    set_size(s.pty.as_raw_fd(), Size { rows: z.rows.saturating_sub(less).max(1), ..*z });
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+    }
+    enter(s, &Place::default(), true)
+}
+
 /// Replacing the agent under a session, see `fresh`.
 impl Session {
     /// The program again, on a new terminal that takes the place of the old.
-    fn again(&self, command: &[String], cwd: &str) -> Result<std::process::Child, String> {
+    fn again(&self, command: &[String], cwd: &str) -> Result<(), String> {
         let size = *self.size.guard();
-        let (pty, child) = spawn(command, cwd, &self.env, self.id, size)?;
+        // The old one is gone, and its number with it.
+        self.pid.store(0, Relaxed);
+        let (pty, pid) = spawn(command, cwd, &self.env, self.id, size)?;
         let mut s = self.screen.guard();
         // The same number stands for the new one from here on, for everyone.
         if unsafe { libc::dup2(pty.as_raw_fd(), self.pty.as_raw_fd()) } < 0 {
             return Err(io::Error::last_os_error().to_string());
         }
         unsafe { libc::fcntl(self.pty.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-        self.pid.store(child.id() as i32, Relaxed);
-        s.vt = terminal(size, self.pty.as_raw_fd(), &self.flags);
-        Ok(child)
+        self.pid.store(pid, Relaxed);
+        s.vt = terminal(size, self.pty.as_raw_fd(), &self.flags, &[]);
+        drop(s);
+        self.noted.guard().clear();
+        self.note();
+        Ok(())
     }
 
     /// The picture moves again: all at once to how it is now.
@@ -1053,7 +1379,7 @@ impl Session {
         if quiet < 3 || (!hurry && (quiet < 300 || now.saturating_sub(i.since) < 120)) {
             return not("it was in use a moment ago");
         }
-        let screen = self.screen.guard().vt.text();
+        let screen = self.screen.guard().vt.screen();
         match fresh::field_empty(&screen) {
             None => return not("a menu is open in it"),
             Some(false) if self.wrote.guard().1 != Draft::None => return not("something is written in it but not sent"),
@@ -1107,6 +1433,7 @@ impl Session {
             }
             self.flags.still.store(true, Relaxed);
         }
+        self.note();
         let wait = |secs: u64, f: &mut dyn FnMut() -> bool| {
             let t = Instant::now();
             while t.elapsed() < Duration::from_secs(secs) {
@@ -1150,7 +1477,7 @@ impl Session {
         self.silence(800, 8);
         let there = there && !gone();
         // It may first ask how to go on. Keys pressed for the old one are no answer to that.
-        let ready = there && wait(6, &mut || fresh::field(&self.screen.guard().vt.text()));
+        let ready = there && wait(6, &mut || fresh::field(&self.screen.guard().vt.screen()));
         let lost = self.move_on(ready);
         let lost = if lost.trim().is_empty() { String::new() } else { format!(" What you wrote meanwhile was not passed on: “{lost}”") };
         announce();
@@ -1189,9 +1516,10 @@ fn without_ours(mut o: Vec<String>) -> Vec<String> {
 }
 
 /// One after the other, so that they do not all start at once.
+static RENEWING: Mutex<()> = Mutex::new(());
+
 fn refresh(hurry: bool) -> String {
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.guard();
+    let _one = RENEWING.guard();
     let mut said = String::new();
     let all: Vec<_> = state().sessions.values().cloned().collect();
     for s in all {
@@ -1254,6 +1582,7 @@ fn save_sessions() {
     static ORDER: Mutex<()> = Mutex::new(());
     let _order = ORDER.guard();
     let all: Vec<_> = state().sessions.values().cloned().collect();
+    all.iter().for_each(|s| s.note());
     let mut new: Vec<Saved> = all.iter().filter_map(|s| s.saved()).collect();
     {
         let mut st = state();
@@ -1297,24 +1626,6 @@ fn folder_name(cwd: &str) -> String {
     PathBuf::from(cwd).file_name().map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned())
 }
 
-fn open_pty(size: Size) -> io::Result<(File, OwnedFd)> {
-    let (mut m, mut s) = (0, 0);
-    unsafe {
-        if libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(s, libc::F_SETFD, libc::FD_CLOEXEC);
-        set_size(m, size);
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(s, &mut t) == 0 {
-            t.c_iflag |= libc::IUTF8;
-            libc::tcsetattr(s, libc::TCSANOW, &t);
-        }
-        Ok((File::from_raw_fd(m), OwnedFd::from_raw_fd(s)))
-    }
-}
-
 struct New {
     /// The number it had before.
     id: Option<u32>,
@@ -1332,63 +1643,29 @@ struct New {
     problem: Option<(String, Saved)>,
 }
 
-fn terminal(size: Size, pty: RawFd, flags: &Arc<Flags>) -> Terminal {
+/// See `Layout::lines`.
+static LINES: AtomicUsize = AtomicUsize::new(0);
+
+fn terminal(size: Size, pty: RawFd, flags: &Arc<Flags>, begin: &[u8]) -> Terminal {
     let mut vt = Terminal::new(size.cols, size.rows);
+    vt.keep(LINES.load(Relaxed));
     let (w, h) = cell(size);
     vt.resize(size.cols, size.rows, w, h);
+    vt.write(begin);
     vt.set_effects(Box::new(Answers { pty, flags: flags.clone() }));
     vt
 }
 
-/// The program in a new terminal.
-/// Each session and window needs a few files, and macOS allows only 256 at
-/// first. The programs get what was usual, some choke on more.
-static USUAL: OnceLock<libc::rlimit> = OnceLock::new();
-
-fn more_files() {
-    let mut l: libc::rlimit = unsafe { std::mem::zeroed() };
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) } == 0 {
-        let _ = USUAL.set(l);
-        // More than this macOS refuses, whatever it says.
-        l.rlim_cur = l.rlim_max.min(10240).max(l.rlim_cur);
-        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &l) };
-    }
-}
-
-fn spawn(command: &[String], cwd: &str, env: &BTreeMap<String, String>, id: u32, size: Size) -> Result<(File, std::process::Child), String> {
+/// The program in a new terminal, started and also held by the keeper.
+fn spawn(command: &[String], cwd: &str, env: &BTreeMap<String, String>, id: u32, size: Size) -> Result<(File, i32), String> {
     if !PathBuf::from(cwd).is_dir() {
         return Err(format!("the folder {cwd} is not there"));
     }
-    let program = command.first().ok_or("no command")?;
     let (pty, tty) = open_pty(size).map_err(|e| format!("cannot open a terminal: {e}"))?;
-    let io = |fd: &OwnedFd| fd.try_clone().map_err(|e| e.to_string());
-    let mut cmd = Command::new(program);
-    cmd.args(&command[1..]).current_dir(cwd).env_clear().envs(env).env("GMUX_SESSION", id.to_string());
-    cmd.stdin(io(&tty)?).stdout(io(&tty)?).stderr(io(&tty)?);
-    let usual = USUAL.get().copied();
-    let open = unsafe { libc::getdtablesize() }.min(10240);
-    unsafe {
-        cmd.pre_exec(move || {
-            // Whatever another thread was just opening, such as the terminal of
-            // another session, is not for this program.
-            for fd in 3..open {
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-            if let Some(l) = &usual {
-                libc::setrlimit(libc::RLIMIT_NOFILE, l);
-            }
-            for s in 1..32 {
-                libc::signal(s, libc::SIG_DFL);
-            }
-            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let child = cmd.spawn().map_err(|e| format!("cannot run {program}: {e}"))?;
     pipe::never_block(pty.as_raw_fd());
-    Ok((pty, child))
+    let link = keep::link(give)?;
+    let pid = keep::spawn(&link, id, command, cwd, env, &pty, tty)?;
+    Ok((pty, pid))
 }
 
 fn create(new: New) -> Result<u32, String> {
@@ -1400,65 +1677,81 @@ fn create(new: New) -> Result<u32, String> {
         st.next
     });
     let size = size.sane();
-    let homes = Homes::new(&env);
     let kept = env.iter().filter(|(k, _)| agents::KEPT.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
     if std::env::var_os("GMUX_SOCKET").is_some() {
         env.insert("GMUX_SOCKET".into(), socket_path().to_string_lossy().into_owned());
     }
     // Put together here, or nothing but the agent.
     let alone = hold || was.is_some() || command[0].rsplit('/').next() == Some("claude");
-    let (pty, child) = spawn(&command, &cwd, &env, id, size)?;
+    let (pty, pid) = spawn(&command, &cwd, &env, id, size)?;
     let flags = Arc::new(Flags::default());
-    let vt = terminal(size, pty.as_raw_fd(), &flags);
+    let vt = terminal(size, pty.as_raw_fd(), &flags, &[]);
     let cwd = problem.as_ref().map_or(cwd, |(_, s)| s.cwd.clone());
-    let name = Mutex::new(name.filter(|n| !n.is_empty()).unwrap_or_else(|| folder_name(&cwd)));
-    let s = Arc::new(Session {
+    let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| folder_name(&cwd));
+    let program = if problem.is_none() && !plain && command.iter().skip(1).any(|a| a == "-c") && !(command[0] == "/bin/sh" && command.last().is_some_and(|l| l == "-l")) { command.last().and_then(|l| l.split(' ').next()).unwrap_or("").into() } else { String::new() };
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let h = Held { name, cwd, program, env, size, started, conversation: (conversation, PathBuf::new()), plain, kept, problem, was, hold, options, alone, first: true, ..Default::default() };
+    let s = session(id, h, pty, pid, flags, vt, false);
+    enter(s, &place, false)?;
+    Ok(id)
+}
+
+fn session(id: u32, h: Held, pty: File, pid: i32, flags: Arc<Flags>, vt: Terminal, patched: bool) -> Arc<Session> {
+    Arc::new(Session {
         id,
-        name,
-        program: if problem.is_none() && !plain && command.iter().skip(1).any(|a| a == "-c") && !(command[0] == "/bin/sh" && command.last().is_some_and(|l| l == "-l")) { command.last().and_then(|l| l.split(' ').next()).unwrap_or("").into() } else { String::new() },
-        cwd: Mutex::new(cwd),
-        env,
-        size: Mutex::new(size),
-        pid: AtomicI32::new(child.id() as i32),
+        name: Mutex::new(h.name),
+        program: h.program,
+        cwd: Mutex::new(h.cwd),
+        homes: Homes::new(&h.env),
+        env: h.env,
+        size: Mutex::new(h.size),
+        pid: AtomicI32::new(pid),
         pty,
         flags,
         screen: Mutex::new(Screen { vt, client: None, links: Links::default(), turn: 0, title: String::new(), now: Record::default(), since: 0, front: Front::default() }),
         face: Mutex::default(),
-        started: SystemTime::now(),
-        homes,
-        conversation: Mutex::new((conversation, PathBuf::new())),
-        plain,
-        kept,
-        problem,
-        was: Mutex::new(was),
+        started: UNIX_EPOCH + Duration::from_secs(h.started),
+        conversation: Mutex::new(h.conversation),
+        plain: h.plain,
+        kept: h.kept,
+        problem: h.problem,
+        was: Mutex::new(h.was),
         lost: AtomicBool::new(false),
         failed: AtomicBool::new(false),
-        alone: AtomicBool::new(alone),
-        first: AtomicBool::new(true),
+        alone: AtomicBool::new(h.alone),
+        first: AtomicBool::new(h.first),
         git: Mutex::default(),
         secret: AtomicBool::new(false),
-        meter: Mutex::default(),
-        hold,
-        options: Mutex::new(options),
-        partial: AtomicBool::new(false),
+        meter: Mutex::new(h.meter),
+        hold: h.hold,
+        options: Mutex::new(h.options),
+        partial: AtomicBool::new(h.partial),
         wrote: Mutex::default(),
         renewal: Mutex::default(),
         over: AtomicBool::new(false),
         leave: Default::default(),
-    });
+        noted: Mutex::default(),
+        patched,
+    })
+}
+
+/// On the list, in its place, and running.
+fn enter(s: Arc<Session>, place: &Place, adopted: bool) -> Result<(), String> {
+    let id = s.id;
     {
         let mut st = state();
         st.sessions.insert(id, s.clone());
         // One that is back has its place already. For a new one it may have
         // gone meanwhile; the session still needs one.
-        if !st.layout.sessions().contains(&id) && st.layout.started(id, &place).is_err() {
+        if !st.layout.sessions().contains(&id) && st.layout.started(id, place).is_err() {
             st.layout.started(id, &Place::default())?;
         }
     }
     crate::dirs::remember(&s.cwd.guard());
+    s.note();
     announce();
-    thread(move || s.pump(child));
-    Ok(id)
+    thread(move || s.pump(adopted));
+    Ok(())
 }
 
 fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
@@ -1470,6 +1763,9 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
         }
         // First to the new size, so the replay is laid out for this window.
         s.resize(&mut screen, size);
+        let mut who = s.pid.load(Relaxed).to_le_bytes().to_vec();
+        who.push(s.patched.into());
+        out.send(PROGRAM, &who);
         out.send(OUTPUT, &screen.vt.replay());
         screen.client = Some(out);
         s.flags.attached.store(true, Relaxed);
@@ -1477,6 +1773,8 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
         screen.turn
     };
     announce();
+    // All of its history was read just now.
+    pack(s.id);
     let mut body = Vec::new();
     while let Ok(Some(kind)) = read_frame(&mut pipe::Patient(&conn), &mut body) {
         match kind {
@@ -1486,6 +1784,7 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
                 }
             }
             INPUT => {
+                let _gate = gate();
                 s.wrote(&body);
                 {
                     let mut r = s.renewal.guard();
@@ -1505,6 +1804,7 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
                     s.change(Status::typed);
                 }
             }
+            PAUSED => s.flags.paused.store(true, Relaxed),
             RESIZE => {
                 if let Ok(size) = serde_json::from_slice(&body) {
                     s.resize(&mut s.screen.guard(), size);
@@ -1534,13 +1834,22 @@ fn answer(req: Request) -> Result<Reply, String> {
             let text = text.to_lowercase();
             let all: Vec<_> = state().sessions.values().cloned().collect();
             let mut found = Vec::new();
-            for s in all.iter().filter(|_| !text.trim().is_empty()) {
-                let t = s.screen.guard().vt.text();
+            // At the same time: with much history each takes a moment.
+            let texts: Vec<_> = std::thread::scope(|x| {
+                let all: Vec<_> = all.iter().filter(|_| !text.trim().is_empty()).map(|s| (s, std::thread::Builder::new().spawn_scoped(x, || s.screen.guard().vt.text()))).collect();
+                all.into_iter().map(|(s, t)| (s, t.ok().and_then(|t| t.join().ok()).unwrap_or_default())).collect()
+            });
+            for (s, t) in texts {
+                pack(s.id);
                 // The latest first, and not the same line over and over.
                 let mut seen = HashSet::new();
                 found.extend(t.lines().rev().map(str::trim).filter(|l| l.to_lowercase().contains(&text) && seen.insert(l.to_string())).take(20).map(|l| (s.id, l.chars().take(300).collect())));
             }
             Reply { found: Some(found), ..Default::default() }
+        }
+        Request::HandOver { exe } => {
+            hand_over(exe)?;
+            Reply::default()
         }
         Request::Refresh => Reply { text: Some(refresh(true)), ..Default::default() },
         Request::Dismiss => {
@@ -1554,7 +1863,10 @@ fn answer(req: Request) -> Result<Reply, String> {
             Reply::default()
         }
         Request::Text { session } => {
-            Reply { text: Some(find(&session)?.screen.guard().vt.text()), ..Default::default() }
+            let s = find(&session)?;
+            pack(s.id);
+            let text = s.screen.guard().vt.text();
+            Reply { text: Some(text), ..Default::default() }
         }
         Request::Send { session, text, enter, force } => {
             let s = find(&session)?;
@@ -1580,6 +1892,7 @@ fn answer(req: Request) -> Result<Reply, String> {
             if s.asks_secret() && !force {
                 return Err(format!("{} asks for a password; this text would be taken for it", s.name.guard()));
             }
+            let _gate = gate();
             let until = Some(Instant::now() + Duration::from_secs(20));
             let put = |b: &[u8]| pipe::put(s.pty.as_raw_fd(), b, None, until).map_err(|e| match e.kind() {
                 io::ErrorKind::TimedOut => format!("{} does not read what is typed", s.name.get()),
@@ -1614,7 +1927,11 @@ fn answer(req: Request) -> Result<Reply, String> {
             Reply::default()
         }
         Request::Edit { edit } => {
-            let id = state().layout.edit(edit)?;
+            let (id, lines) = { let mut st = state(); (st.layout.edit(edit)?, st.layout.lines()) };
+            if LINES.swap(lines, Relaxed) != lines {
+                let all: Vec<_> = state().sessions.values().cloned().collect();
+                all.iter().for_each(|s| s.screen.guard().vt.keep(lines));
+            }
             announce();
             Reply { id, ..Default::default() }
         }
@@ -1631,7 +1948,7 @@ fn answer(req: Request) -> Result<Reply, String> {
 }
 
 /// Taken until the sessions are back.
-static READY: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static READY: RwLock<()> = RwLock::new(());
 
 fn serve_client(mut conn: UnixStream) -> io::Result<()> {
     drop(READY.read());
@@ -1673,7 +1990,7 @@ fn thread(f: impl FnOnce() + Send + 'static) {
     }
 }
 
-fn same_user(conn: &UnixStream) -> bool {
+pub fn same_user(conn: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0, 0);
     unsafe { libc::getpeereid(conn.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::getuid() }
 }
@@ -1684,7 +2001,9 @@ fn open() -> io::Result<(File, u64)> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path.parent().unwrap_or("/".as_ref()))?;
     // One service per socket. The lock goes away with the process.
     let lock = File::create(path.with_extension("lock"))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    // The one before may be just about gone.
+    let mine = (0..50).any(|n| n > 0 && { std::thread::sleep(Duration::from_millis(10)); false } || unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0);
+    if !mine {
         return Err(io::Error::new(io::ErrorKind::AddrInUse, "gmux is already running"));
     }
     let _ = fs::remove_file(&path);
@@ -1741,7 +2060,7 @@ impl Events {
 }
 
 pub fn run() -> io::Result<()> {
-    more_files();
+    keep::more_files();
     unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
     let events = Events::new()?;
     // Whoever connects during this waits in the queue of the socket.
@@ -1765,6 +2084,7 @@ pub fn run() -> io::Result<()> {
             match open() {
                 Ok(new) => {
                     ours = new;
+                    keep::door();
                     let (l, s) = { let st = state(); (st.layout.clone(), st.saved.clone()) };
                     save("layout.json", &l);
                     save("sessions.json", &s);
@@ -1787,8 +2107,13 @@ pub fn run() -> io::Result<()> {
         st.closing = true;
         st.sessions.values().cloned().collect()
     };
-    for s in all.iter().filter(|s| !s.over.load(Relaxed)) {
-        s.signaller()(libc::SIGHUP);
+    for s in &all {
+        if let Some(c) = &s.screen.guard().client {
+            c.send(STOPPED, &[]);
+        }
+    }
+    if !keep::end() {
+        all.iter().filter(|s| !s.over.load(Relaxed)).for_each(|s| s.signaller()(libc::SIGHUP));
     }
     Ok(())
 }

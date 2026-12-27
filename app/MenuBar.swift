@@ -67,6 +67,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         if !c.world.sessions.isEmpty { _ = add("End All Sessions…", #selector(endAll)) }
         m.addItem(.separator())
         if let s {
+            if s.hung ?? false { _ = add("Restart Service, Programs Go On", #selector(revive)) }
             if !s.current { _ = add("Restart Service to Finish Updating…", #selector(restart)) }
             _ = add(s.sessions > 0 ? "Stop Service…" : "Stop Service", #selector(stop))
         } else {
@@ -109,5 +110,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     @objc private func stop() { if confirmed("Stop the gmux service?", "Stop") { Service.stop() } }
-    @objc private func restart() { if confirmed("Restart the gmux service?", "Restart") { Service.stop(thenStart: true) } }
+    @objc private func revive() { Service.restart(gentle: false) { if let e = $0 { tell("The service could not be restarted", e) } } }
+    @objc private func restart() {
+        Service.restart(gentle: true) { [self] in
+            guard let e = $0 else { return }
+            // One from before 0.8.1 has no way to pass its programs on.
+            guard e.contains("bad request") else { return tell("Not right now", e) }
+            if confirmed("Restart the gmux service?", "Restart") { Service.restart(gentle: false) { if let e = $0 { tell("The service could not be restarted", e) } } }
+        }
+    }
 }

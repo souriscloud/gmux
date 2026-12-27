@@ -43,8 +43,8 @@ def wait(f, what, secs=10):
         time.sleep(0.02)
 
 
-def service_pid():
-    out = subprocess.run(["lsof", "-t", ENV["GMUX_SOCKET"]], capture_output=True, text=True).stdout.split()
+def service_pid(sock=None):
+    out = subprocess.run(["lsof", "-t", sock or ENV["GMUX_SOCKET"]], capture_output=True, text=True).stdout.split()
     return int(out[0])
 
 
@@ -207,6 +207,8 @@ trap 'exit 143' TERM; while IFS= read -r l; do printf "$l"; done
         except ProcessLookupError: return True
     def stop(sig=signal.SIGTERM):
         pid = service_pid()
+        # With only one of them gone everything would go on, see keep.py.
+        if sig == signal.SIGKILL: os.kill(service_pid(DIR + "/s.keep.sock"), sig)
         os.kill(pid, sig)
         wait(lambda: gone(pid), "service does not end")
     def saved(): return {x["name"] or os.path.basename(x["cwd"]): x for x in json.load(open(DIR + "/s.sessions.json"))}
@@ -495,6 +497,7 @@ def measure():
         out = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
         m, sec = out.split(":")
         return int(m) * 60 + float(sec)
+    time.sleep(5)        # until the history is packed
     fp = subprocess.run(["footprint", str(pid)], capture_output=True, text=True).stdout
     fp = next((l.strip() for l in fp.splitlines() if "Footprint:" in l), "?")
     a = cpu()
@@ -503,7 +506,8 @@ def measure():
     print(f"idle CPU       {(cpu() - a) / 15 * 100:.2f} % over 15 s")
     t = time.time()
     w = Window([BIN, "attach", ids[7]])
-    w.until(b"19999 the quick")
+    # Not with `until`: looking through megabytes again and again takes longer than all the rest.
+    while b"19999 the quick" not in w.seen: w.seen = w.seen[-100:] + os.read(w.fd, 65536)
     print(f"reopen a session with full scrollback: {(time.time() - t) * 1000:.0f} ms")
     w.close()
     for i in ids:

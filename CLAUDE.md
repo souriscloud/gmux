@@ -19,8 +19,11 @@ open: [docs/TODO.md](docs/TODO.md).
   gmux needs is passed at the start of a session.
 - Never wait for a window, a program, a file or the network while holding a lock
   in the service, or on the main thread of the app.
-- No panics in the service: it is built with `panic = "abort"`, so one ends all
-  sessions. No `unwrap` on anything that comes from outside.
+- No panics in the service or the keeper: built with `panic = "abort"`, one ends
+  the process. Programs outlive a crash of the service, but not of both. No
+  `unwrap` on anything that comes from outside.
+- What the keeper understands may only be added to: it lives on through updates
+  and has to work with every later service. Keep it small.
 - Ghostty stays unmodified, and no code is copied from other terminals.
 - Commit, push and release only when asked. No secrets in the repository;
   `.env` is ignored by git.
@@ -34,6 +37,7 @@ cargo test                      # fast, no service
 tests/all.sh                    # everything, 3 to 4 minutes; do this before a release
 tests/e2e.py check|restart|refresh|stress|measure     # one part of it
 tests/careful.py [names]         # what went wrong once: lost keys, sessions, crashes
+tests/keep.py [names]            # programs outlive a crash and an update of the service
 tests/walk.sh gmux.app          # the app walks through its features by itself
 ```
 
@@ -41,7 +45,8 @@ tests/walk.sh gmux.app          # the app walks through its features by itself
 - Tests of the app set `GMUX_TEST`, which keeps its window behind the others and
   its settings apart. It needs a Mac with a screen, not locked.
 - Measure `latency` and `measure` alone; the rest can run side by side.
-- After a run, no `gmux serve` of yours may be left, and
+- A window in a test has to be read all the time, as Ghostty does, or it blocks.
+- After a run, no `gmux serve` or `gmux keep` of yours may be left, and
   `~/Library/Logs/DiagnosticReports` may hold no new gmux report.
 - A change that could leak or block: also `tests/soak.py`, `tests/soak-app.py`
   and `tests/stall.py`. Low points that rise from round to round are a leak.
@@ -50,13 +55,15 @@ tests/walk.sh gmux.app          # the app walks through its features by itself
   while it ran.
 
 What to expect on an M-series Mac: key to picture 11 ms, 0 % CPU when idle,
-142 MB for 15 sessions with full scrollback, 110 MB/s of output.
+about 20 MB for 15 sessions with 20,000 lines each, 110 MB/s of output, 0.2 s for
+another service to take over.
 
 ## The code
 
 | | |
 |---|---|
 | `crates/gmux/src/service.rs` | sessions, their threads, requests, restart, silent Claude update |
+| `…/keep.rs` | the keeper: starts programs, holds their terminals |
 | `…/pipe.rs` | everything that may be blocked by the other side |
 | `…/vt.rs` | libghostty-vt: follows the output, writes the replay |
 | `…/agents.rs`, `fresh.rs`, `meter.rs` | what is known about Claude, Codex, Cursor, Antigravity |
@@ -91,5 +98,5 @@ it looks.
    in `.env`. No CI.
 
 Installed copies find it within six hours, or with *Check for Updates*. The app
-is replaced at once if its window is closed; the service only when it has no
-sessions or is restarted from the menu bar.
+is replaced at once if its window is closed. The new app starts its own service,
+which takes the sessions over from the old one (from 0.8.1 on).

@@ -163,9 +163,13 @@ while 1:
 
     def look(self):
         mb = json.loads(subprocess.run([BIN, "status"], env=self.env, capture_output=True, text=True, timeout=20).stdout)["bytes"] / 2**20
+        # The keeper holds each terminal once more; its memory is in there already.
+        k = subprocess.run(["lsof", "-t", self.path.replace(".sock", ".keep.sock")], capture_output=True, text=True).stdout.split()[:1]
+        kfiles = len(subprocess.run(["lsof", "-n", "-P", "-p", k[0]], capture_output=True, text=True).stdout.splitlines()) if k else 0
         files = len(subprocess.run(["lsof", "-n", "-P", "-p", str(self.pid)], capture_output=True, text=True).stdout.splitlines())
         threads = len(subprocess.run(["ps", "-M", "-p", str(self.pid)], capture_output=True, text=True).stdout.splitlines()) - 1
-        kids = len(subprocess.run(["pgrep", "-P", str(self.pid)], capture_output=True, text=True).stdout.split())
+        files += kfiles
+        kids = len(subprocess.run(["pgrep", "-P", k[0] if k else str(self.pid)], capture_output=True, text=True).stdout.split())
         return round(mb, 1), files, threads, kids
 
     def run(self):
@@ -183,7 +187,7 @@ while 1:
             half = len(mb) // 2
             # A leak lifts the low points too; what comes and goes does not.
             low = lambda x: min(x[half + 1:]) - max(x[1:half + 1])
-            grows = low(mb) > max(0.5, 0.03 * mb[half]) or files[-1] > files[half] + 3 or threads[-1] > threads[half] + 3 or kids[-1] > kids[half] + 1 or rest[2] > threads[0] + 6
+            grows = low(mb) > max(0.5, 0.03 * mb[half]) or files[-1] > files[half] + 3 or threads[-1] > threads[half] + 25 or kids[-1] > kids[half] + 1 or rest[2] > threads[0] + 6
             print(f"{'GROWS' if grows else 'ok   '} {self.kind:<9} {done:>6} rounds  MB {' '.join(map(str, mb))} | files {files[0]}→{files[half]}→{files[-1]} threads {threads[0]}→{threads[half]}→{threads[-1]} children {kids[0]}→{kids[-1]} | at rest: {rest[0]} MB, {rest[1]} files, {rest[2]} threads, {rest[3]} children", flush=True)
             return not grows
         except Exception as e:

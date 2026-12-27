@@ -48,7 +48,11 @@ sign-in. `gmux send` refuses to type into one that waits. Context and limits
 come from Claude's status line (sessions started here get `--settings` for it;
 your own settings and status line stay) and from Codex's session files.
 
-When the service starts again, after an update, a crash or a reboot, agents
+Your programs do not belong to the service either, but to a second, very small one
+(`gmux keep`). So they run on when the service is updated or crashes: the windows
+connect again within a second. Ending both, a reboot or *Stop Service* ends them.
+
+When everything starts again after that, agents
 reopen in the same conversation and shells in the same folder. What runs is
 noted in `~/.gmux/gmux.sessions.json`, without your environment. Any other
 command is not run a second time by itself. Work that was cut off is marked, and
@@ -58,7 +62,8 @@ as `*.damaged-*` and the last good one is used.
 
 The app looks for a newer release every six hours, takes only one signed by the
 same developer, and swaps itself for it: at once while its window is closed,
-otherwise when you click. Sessions run on, as the service is another program.
+otherwise when you click. Sessions run on, and the new version's
+service takes them over.
 While the repository is private it asks `gh` for access.
 
 When Claude has installed a new version, sessions that wait get it by themselves:
@@ -74,6 +79,10 @@ Permissions such as microphone or Documents are given to gmux and hold for all
 sessions, whether the app is open or not. Touch ID works for `sudo` as in any
 terminal. While a program asks for a password, other apps cannot listen to the
 keyboard, and `gmux send` refuses.
+
+Each session keeps 50,000 lines to scroll back to; *Settings… → Scrollback* in ⌘K
+changes that for the service and the window. Lines nobody looks at are packed, so a
+full session takes a few megabytes.
 
 Files dropped on a terminal, or copied in Finder and pasted, are written as paths.
 

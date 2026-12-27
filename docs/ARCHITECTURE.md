@@ -6,6 +6,8 @@ gmux.app (Swift)                               gmux serve (Rust)
   window ── Ghostty surface ── gmux attach ──┤ socket  ── session: pty + libghostty-vt
   sidebar, header, ⌘K ── "watch" ────────────┤         ── session: pty + libghostty-vt
   changes ── gmux <command> ─────────────────┘         ── layout, limits, problems
+                                               gmux keep (Rust)
+                                                 starts the programs, holds each pty
 ```
 
 ## Socket
@@ -20,6 +22,13 @@ control sessions; that is the boundary, as for any terminal.
 One thread per session reads its terminal (`pump`): the window gets the bytes
 first, then the emulator, then the state is looked at. Others block on their
 descriptors, so an idle service uses no CPU.
+
+**History.** `Layout::lines` lines per session, 50,000 unless set. What nobody has
+looked at for two seconds is packed by the emulator to about a tenth (`pack`), a
+step of 0.2 ms at a time. Reading unpacks it again, so what is asked often, such as
+whether an agent's field is empty, reads the screen only (`Terminal::screen`).
+macOS keeps large freed blocks for later and counts them as ours, more with every
+long history that is read; `MallocLargeCache=0`, set in `stand_alone`, stops that.
 
 **Locks.** Held for a moment and never while waiting for someone else.
 - `screen` is the emulator and the window. Lists do not take it, they read `face`.
@@ -39,11 +48,12 @@ to a new file, flushed and renamed. A damaged one becomes `*.damaged-<time>`.
 While sessions are being opened again nothing is written, so a service killed at
 that moment forgets none. One that could not be opened stays on the list.
 
-**Permissions.** macOS asks in the name of the "responsible" program. The service
-declares itself responsible (`client::stand_alone`) and carries the identifier of
+**Permissions.** macOS asks in the name of the "responsible" program. Keeper and
+service declare themselves responsible (`client::stand_alone`) and carry the identifier of
 the app, so what is granted to gmux holds for all sessions, with or without the
 app. macOS checks a running program against its file, so an update keeps the
-replaced app in `~/.gmux/replaced` as long as a service from it runs.
+replaced app in `~/.gmux/replaced` as long as a keeper or service from it runs
+(`uses` in `gmux status`).
 
 **Links on huge screens.** Ghostty 1.4.0 ends the whole process ("increaseCapacity
 OutOfSpace") when a very large screen fills with wide characters inside a link.
@@ -52,6 +62,37 @@ the window gets too. Sizes are limited to 1000x500.
 
 **Programs get only their own terminal.** Everything above 2 is closed between
 fork and exec, as another thread may just be opening one.
+
+## Keeper (`keep.rs`)
+
+A second small process is the parent of all programs and holds a copy of every
+terminal. It reads nothing from them. The service asks it over `gmux.keep.sock` to
+start a program and gets the terminal as a file (`SCM_RIGHTS`). With each session it
+leaves a note (`Held`: name, variables, state, conversation, …) and the last picture
+of the screen, taken when the output pauses, at most every five seconds otherwise.
+Both exist in memory only.
+
+- **The service crashes:** the keeper starts it again after 0.3 s (later and later if
+  that happens again and again). It takes every session with its note, so an approval
+  is still an approval, shows the last picture and changes the size for a moment, which
+  makes programs draw themselves. What was above the screen is gone in the service,
+  but a window that was open still has it. The person is told.
+- **Another version takes over** (`gmux restart`, `hand_over`): windows are asked to
+  keep what is typed and confirm that everything before is sent (`PAUSE`, `PAUSED`);
+  a gate stops all readers between two pieces of output; notes and whole histories go
+  to the keeper; the service leaves without a word to the programs. Nothing is lost,
+  and if something is in the way nothing happens and it says what.
+- **`gmux attach` reconnects** by itself in both cases. If the session has another
+  program than before, what was typed meanwhile is thrown away.
+- **The keeper dies:** the service has the terminals too, starts another keeper and
+  gives them to it. Exit codes of those programs are unknown from then on.
+- **Both are gone:** as after a reboot, see "Opening again".
+- `gmux stop` and SIGTERM to the service end the programs; SIGTERM to the keeper
+  alone does not.
+
+A keeper lives on through updates while it holds something, so old keepers meet new
+services and the other way round. `Held` and the messages only ever gain fields. A
+picture is given out once, so one that brings the service down does so once.
 
 ## State of a session
 

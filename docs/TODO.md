@@ -6,11 +6,6 @@
   for an approval must never be answered by dictated text.
 - A Linux or public version. Mac and private first.
 
-- A keeper process that only holds the terminals, so that a crash or an update of
-  the service costs a redraw and not the running programs. About 300 lines; would
-  also replace the kept copy of an old app.
-- One option for the length of the scrollback, for the service (10 MB a session,
-  5,600 to 9,400 lines) and the window alike.
 
 ## Decided against
 

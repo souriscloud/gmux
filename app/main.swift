@@ -148,6 +148,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func update(_ new: World) {
         let was = world
         world = new
+        if connected { Ghostty.shared.keep(new.layout.lines) }
         for p in stage.panes where session(p.session) == nil { stage.drop(p) }
 
         if let w = wanted, let t = world.layout.tab(with: w) {
@@ -432,7 +433,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Its terminal in a small window of its own, which goes when it is answered.
     func answer(_ id: Int) {
         guard let s = session(id) else { return }
-        if stage.focused == id, window.isKeyWindow { return }
+        if stage.focused == id, window.isKeyWindow, !hidden { return }
         // A session shows in one place at a time.
         if let p = stage.pane(id) {
             if stage.visible.contains(p), window.isVisible, window.occlusionState.contains(.visible), !hidden { return present(id) }

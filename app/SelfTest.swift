@@ -246,7 +246,7 @@ extension Controller {
         check("write: only a search", "-", {}, { first("review the") })
         check("run: space lab", "Lab", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("space lab"); self.palette.press() }, { self.current!.name })
         check("run: go web", "Home web", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("go web"); self.palette.press() }, at)
-        check("run: down sh /tmp", "2", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("down sh /private/tmp"); self.palette.press() }, { String(self.stage.visible.count) })
+        check("run: down sh /tmp", "2 tmp", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("down sh /private/tmp"); self.palette.press() }, { "\(self.stage.visible.count) " + (self.focused.flatMap { self.session($0)?.name } ?? "-") })
         check("run: size 30", "30", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("size 30"); self.palette.press() }, {
             let r = self.tab!.root!; return String(Int(((r.parts[1].sessions.contains(self.focused!) ? 1 - r.ratio : r.ratio) * 100).rounded()))
         })
@@ -343,7 +343,25 @@ extension Controller {
         check("dismissed", "0", { self.shotNotice(); Service.change(["dismiss"]) }, { [self] in String(world.problems?.count ?? 0) })
         check("feature off", "false", { Service.edit("option", ["key": "context", "on": false]) }, { String(self.world.layout.on("context")) })
         check("and on", "true", { Service.edit("option", ["key": "context", "on": true]) }, { String(self.world.layout.on("context")) })
-check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group(of: tab("gmux"))!.id, "collapsed": true]) }, { String(self.sidebar.line(tab("gmux"))) })
+check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self.window); self.palette.type("scrollback"); self.palette.press(); self.palette.type("10 000"); self.palette.press() }, { String(self.world.layout.lines) })
+        // Another service under the terminals: they stay, and so does what runs in them.
+        var pid: Int32 = 0, kept: [ObjectIdentifier] = [], ran: [Int32] = []
+        func swap(_ f: @escaping () -> Void) {
+            pid = Service.status()?.pid ?? 0
+            (kept, ran) = (stage.panes.map(ObjectIdentifier.init), world.sessions.map(\.pid))
+            f()
+        }
+        func swapped() -> String {
+            guard let now = Service.status()?.pid, now != pid else { return "same service" }
+            guard world.sessions.map(\.pid) == ran, stage.panes.map(ObjectIdentifier.init) == kept else { return "changed" }
+            return stage.panes.allSatisfy { session($0.session)?.attached ?? false } ? "all there" : "not attached"
+        }
+        check("another service", "all there", { swap { Service.restart(gentle: true) { if let e = $0 { print("   ", e) } } } }, swapped)
+        check("still typed into", "true", { Service.run(["send", String(self.stage.current!.session), "echo af''ter"]) }, { [self] in String((stage.current?.term.accessibilityValue() as? String)?.contains("after") ?? false) })
+        check("service crashed", "all there", { swap { kill(pid, SIGKILL) } }, swapped)
+        check("said so", "true", {}, { [self] in String((world.problems ?? []).contains { $0.contains("stopped unexpectedly") }) })
+        check("dismissed too", "0", { Service.change(["dismiss"]) }, { [self] in String(world.problems?.count ?? 0) })
+        check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group(of: tab("gmux"))!.id, "collapsed": true]) }, { String(self.sidebar.line(tab("gmux"))) })
         var i = 0
         func go() {
             guard i < steps.count else {

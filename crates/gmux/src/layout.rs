@@ -6,6 +6,10 @@ use crate::status::State;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct Layout {
@@ -13,6 +17,9 @@ pub struct Layout {
     pub spaces: Vec<Space>,
     /// Features switched off or on; what is missing is as it comes.
     pub options: BTreeMap<String, bool>,
+    /// Lines kept above the screen; 0 is as it comes.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub history: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -85,6 +92,8 @@ pub enum Edit {
         collapsed: Option<bool>,
         mute: Option<String>,
     },
+    /// See `Layout::history`.
+    History { lines: usize },
     Option { key: String, on: bool },
     /// An empty value removes the variable.
     Env { id: u32, key: String, value: String },
@@ -348,6 +357,11 @@ impl Layout {
         self.keep(&alive);
     }
 
+    /// How many lines are kept above a screen.
+    pub fn lines(&self) -> usize {
+        if self.history == 0 { 50_000 } else { self.history }
+    }
+
     pub fn on(&self, option: &str) -> bool {
         // Going on by itself costs money and can do things, so only when asked to.
         self.options.get(option).copied().unwrap_or(option != "carry_on")
@@ -446,6 +460,7 @@ impl Layout {
                     i.collapsed = collapsed.unwrap_or(i.collapsed);
                 }
             }
+            Edit::History { lines } => self.history = if lines == 0 { 0 } else { lines.clamp(100, 1_000_000) },
             Edit::Option { key, on } => drop(self.options.insert(key, on)),
             Edit::Swap { a, b } => {
                 if a == b {

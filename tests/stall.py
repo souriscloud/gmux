@@ -73,7 +73,8 @@ def many():
         for l in hold: l.s.close()
         time.sleep(5)
         now = s.look()
-        assert now[1] < 20 and now[2] < 10 and now[3] == 0, now
+        # Files of both processes.
+        assert now[1] < 32 and now[2] < 10 and now[3] == 0, now
         print(f"ok   200 sessions, 60 windows: {was[0]} MB, {was[1]} files; afterwards {now[0]} MB, {now[1]} files, {now[2]} threads", flush=True)
         return True
     except Exception as e:
