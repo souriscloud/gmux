@@ -1,0 +1,142 @@
+import AppKit
+
+/// Commands written out in ⌘K: `claude ~/work/x`, `split codex hive`, `send lab`.
+struct Verb {
+    let names: [String], usage: String, help: String
+    let make: (String) -> [Entry]
+}
+
+extension Controller {
+    private func icon(_ s: String) -> NSImage? { NSImage(systemSymbolName: s, accessibilityDescription: nil) }
+
+    /// What a written line means, best first; empty if it is only a search.
+    func typed(_ line: String) -> [Entry] {
+        let q = line.replacingOccurrences(of: "^\\s+", with: "", options: .regularExpression)
+        if q.hasPrefix("~") || q.hasPrefix("/") { return byPath(q) }
+        if q == "?" || q.lowercased() == "help" { return help("") }
+        let part = q.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard let word = part.first?.lowercased(), let verb = verbs().first(where: { $0.names.contains(word) }) else { return [] }
+        if part.count < 2 { return Agent.word(word) != nil && word.count > 2 ? verb.make("") : [Entry(icon("text.cursor"), verb.usage, verb.help, .fill(word + " "))] }
+        return verb.make(part[1].trimmingCharacters(in: .whitespaces))
+    }
+
+    func help(_ q: String) -> [Entry] {
+        Entry.filter(q, verbs().map { Entry(icon("text.cursor"), $0.usage, $0.help, also: $0.names.joined(separator: " "), .fill($0.names[0] + " ")) }
+            + [Entry(icon("folder"), "~/any/folder", "start something there", .fill("~/"))])
+    }
+
+    private func byPath(_ q: String) -> [Entry] {
+        let found = Folder.complete(q)
+        guard let first = found.first else { return [] }
+        let like = Agent(rawValue: Controller.defaults.string(forKey: "agent") ?? "") ?? .claude
+        let agents = [like] + Agent.allCases.filter { $0 != like }
+        return agents.map { starter($0, first, "", [:]) } + found.dropFirst().prefix(20).map { starter(like, $0, "", [:]) }
+    }
+
+    private func starter(_ a: Agent, _ f: Folder, _ words: String, _ place: [String: Any], _ to: String = "") -> Entry {
+        var p = place
+        if p.isEmpty, let s = current { p["space"] = s.id }
+        let where_ = place["split"] == nil ? "" : place["down"] as? Bool == true ? " below" : " to the right"
+        var e = Entry(a.badge(20), "\(a.title) in \(f.name)\(where_)\(to)", (f.shown as NSString).deletingLastPathComponent, .run { self.start(f, a, p) })
+        e.complete = words + f.shown + "/"
+        return e
+    }
+
+    /// `[agent] [folder] [@space]`
+    private func starts(_ rest: String, _ agent: Agent?, _ words: String, _ place: [String: Any]) -> [Entry] {
+        var (rest, agent, words, place, to) = (rest, agent, words, place, "")
+        if agent == nil {
+            let part = rest.split(separator: " ", maxSplits: 1).map(String.init)
+            if let w = part.first, let a = Agent.word(w.lowercased()) {
+                agent = a
+                rest = part.count > 1 ? part[1] : ""
+                words += w + " "
+            }
+        }
+        if let at = rest.range(of: "(^| )@\\S*$", options: .regularExpression) {
+            let name = rest[at].trimmingCharacters(in: .whitespaces).dropFirst()
+            rest = String(rest[..<at.lowerBound])
+            let fit = world.layout.spaces.filter { name.isEmpty || Folder.score([Folder.key(String(name))], Folder.key($0.name), []) != nil }
+            guard let s = fit.first else { return [] }
+            place["space"] = s.id
+            to = " @ \(s.name)"
+        }
+        var all: [Folder]
+        if rest.hasPrefix("~") || rest.hasPrefix("/") { all = Folder.complete(rest) } else if !rest.isEmpty { all = Folder.search(rest, in: folders.all) } else {
+            all = [focused.flatMap(session).map { Folder($0.cwd) }, current.flatMap { $0.folder.isEmpty ? nil : Folder($0.folder) }].compactMap { $0 } + folders.all
+            var seen = Set<String>()
+            all = all.filter { seen.insert($0.path).inserted }
+        }
+        return all.prefix(30).map { starter(agent ?? .shell, $0, words, place, to) }
+    }
+
+    private func sessions(_ q: String, _ verb: String, _ f: @escaping (Session) -> Void) -> [Entry] {
+        Entry.filter(q, world.sessions.map { s in Entry(s.kind.badge(20), "\(verb) \(s.name)", s.detail, .run { f(s) }) })
+    }
+
+    private func run(_ c: [Command], _ q: String) -> [Entry] { Entry.filter(q, c.map { Entry($0.icon, $0.title, keys: $0.keys, also: $0.also, $0.action) }) }
+
+    private func verbs() -> [Verb] {
+        let l = world.layout, t = tab, s = current, f = focused
+        var all = Agent.allCases.map { a in
+            Verb(names: a.words, usage: "\(a.words[0]) [folder or path] [@space]", help: "start \(a.title)") { self.starts($0, a, a.words[0] + " ", [:]) }
+        }
+        func side(_ names: [String], _ down: Bool, _ help: String) -> Verb {
+            Verb(names: names, usage: "\(names[0]) [agent] [folder or path]", help: help) { f == nil ? [] : self.starts($0, nil, names[0] + " ", ["split": f!, "down": down]) }
+        }
+        all += [
+            side(["split", "right"], false, "start something to the right"), side(["down", "below"], true, "start something below"),
+            Verb(names: ["go", "to"], usage: "go [session]", help: "switch to a session") { self.sessions($0, "Go to") { self.select(session: $0.id) } },
+            Verb(names: ["space"], usage: "space [name]", help: "switch to a space, or make one") { q in
+                Entry.filter(q, l.spaces.map { x in Entry(Icon.image(x.icon, 18, Tint.color(x.color) ?? .white), "Go to \(x.name)", .run { self.go(x.id) }) })
+                    + (q.isEmpty ? [] : [Entry(self.icon("plus"), "New Space “\(q)”", .run { Service.edit("add_space", ["name": q]) { if let id = $0 { self.go(id) } } })])
+            },
+            Verb(names: ["send", "move"], usage: "send [space]", help: "send this tab to a space") { q in
+                guard let t else { return [] }
+                return Entry.filter(q, l.spaces.filter { $0.id != s?.id }.map { x in Entry(Icon.image(x.icon, 18, Tint.color(x.color) ?? .white), "Send “\(self.title(t))” to \(x.name)", .run { self.send(t.id, to: x.id) }) })
+            },
+            Verb(names: ["group"], usage: "group [name]", help: "put this tab in a group") { q in
+                guard let t, let s else { return [] }
+                let have = s.items.filter { $0.group && !$0.tabs.contains(t) }.map { g in Entry(self.icon("folder.fill"), "Into \(g.name)", .run { Service.edit("move", ["id": t.id, "space": s.id, "group": g.id]) }) }
+                return Entry.filter(q, have) + [Entry(self.icon("folder.badge.plus"), q.isEmpty ? "New Group" : "New Group “\(q)”", .run { Service.edit("group", ["tabs": [t.id], "name": q]) })]
+            },
+            Verb(names: ["join", "with"], usage: "join [session]", help: "show a session next to this one") { q in
+                guard let f else { return [] }
+                return self.sessions(q, "Join") { x in Service.edit("join", ["session": x.id, "with": f, "down": false]) }.filter { !$0.title.hasSuffix(" " + (self.session(f)?.name ?? "")) || true }
+            },
+            Verb(names: ["size"], usage: "size [percent]", help: "how much of its split this part takes") { q in
+                guard let p = Int(q.replacingOccurrences(of: "%", with: "")), (8...92).contains(p) else { return [] }
+                return [Entry(self.icon("arrow.left.and.right"), "Make this part \(p)%", .run { self.stage.take(p) })]
+            },
+            Verb(names: ["rename", "name"], usage: "rename [name]", help: "name this session") { q in
+                guard let f, !q.isEmpty else { return [] }
+                return [Entry(self.icon("pencil"), "Rename to “\(q)”", .run { Service.change(["rename", String(f), q]) })]
+            },
+            Verb(names: ["color", "colour"], usage: "color [name or #rrggbb]", help: "colour this tab") { q in t.map { t in self.paint(q, "Tab") { Service.edit("set", ["id": t.id, "color": $0]) } } ?? [] },
+            Verb(names: ["tint"], usage: "tint [name or #rrggbb]", help: "colour this space") { q in s.map { s in self.paint(q, "Space") { Service.edit("set", ["id": s.id, "color": $0]) } } ?? [] },
+            Verb(names: ["icon"], usage: "icon [emoji or symbol]", help: "icon of this space") { q in s.map { s in self.icons { Service.edit("set", ["id": s.id, "icon": $0]) }.entries(q) } ?? [] },
+            Verb(names: ["mute"], usage: "mute [tab, group, space] [finished, all, off]", help: "quieten the signs") { q in
+                Entry.filter(q, (t.map { self.muting($0.id, "Tab", $0.mute) } ?? []) + (l.group(of: t?.id).map { self.muting($0.id, "Group", $0.mute) } ?? []) + (s.map { self.muting($0.id, "Space", $0.mute) } ?? []))
+            },
+            Verb(names: ["end", "kill", "quit"], usage: "end [session, group, space, all]", help: "end sessions") { q in
+                let c = (t.map(self.tabCommands) ?? []) + (l.group(of: t?.id).map(self.groupCommands) ?? []) + (s.map(self.spaceCommands) ?? []) + self.others()
+                return Entry.filter(q, self.run(c.filter { $0.title.hasPrefix("End") }, "") + self.sessions("", "End") { self.end([$0.id]) })
+            },
+            Verb(names: ["tell", "say"], usage: "tell [session] [text]", help: "type into a session without going there") { q in
+                let part = q.split(separator: " ", maxSplits: 1).map(String.init)
+                let names = self.world.sessions.filter { part.isEmpty || $0.name.lowercased().hasPrefix(part[0].lowercased()) }
+                guard part.count == 2 else { return names.map { x in Entry(x.kind.badge(20), "Tell \(x.name) …", x.detail, .fill("tell \(x.name) ")) } }
+                return names.map { x in Entry(x.kind.badge(20), "Tell \(x.name): \(part[1])", x.doing.blocked ? x.doing.words + ", so not now" : "", .run { Service.change(["send", String(x.id), part[1]]) }) }
+            },
+            Verb(names: ["set", "option"], usage: "set [feature]", help: "switch features on and off") { Entry.filter($0, self.options()) },
+        ]
+        return all
+    }
+
+    private func paint(_ q: String, _ what: String, _ done: @escaping (String) -> Void) -> [Entry] { colours("", "", none: what == "Tab", done).entries(q) }
+}
+
+extension Agent {
+    var words: [String] { [["claude", "c"], ["codex", "x"], ["cursor", "cu"], ["agy", "antigravity", "a"], ["shell", "sh"]][Agent.allCases.firstIndex(of: self)!] }
+    static func word(_ w: String) -> Agent? { allCases.first { $0.words.contains(w) } }
+}

@@ -1,0 +1,177 @@
+import AppKit
+
+struct Limit: Decodable, Equatable {
+    let label: String
+    let used: Int
+    let resets: Int
+}
+
+struct Session: Decodable, Equatable {
+    let id: Int
+    let name: String
+    let title: String
+    let cwd: String
+    let pid: Int32
+    let attached: Bool
+    /// Wants someone, and is not muted.
+    let attention: Bool
+    let state: String?
+    let message: String?
+    let progress: Int?
+    let since: Int?
+    let model: String?
+    let context: Int?
+    let limits: [Limit]?
+    let agent: String?
+    let running: String?
+
+    var doing: Doing { Doing(rawValue: state ?? "") ?? .idle }
+}
+
+struct ServiceStatus: Decodable {
+    let pid: Int32
+    let version: String
+    let current: Bool
+    let sessions: Int
+    let bytes: Int64
+}
+
+/// The app's side of the service: it watches the session list over the
+/// socket, and leaves everything else to the `gmux` program in the bundle.
+final class Service {
+    static let tool = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/gmux")
+    var onWorld: (World) -> Void = { _ in }
+
+    static var socketPath: String {
+        ProcessInfo.processInfo.environment["GMUX_SOCKET"] ?? NSHomeDirectory() + "/.gmux/gmux.sock"
+    }
+
+    /// Held while the person has stopped the service, so watching doesn't start it again.
+    private static let running = NSCondition()
+    private static var stopped = false
+
+    static func status() -> ServiceStatus? { try? JSONDecoder().decode(ServiceStatus.self, from: Data(run(["status"]).out.utf8)) }
+
+    static func start() {
+        running.withLock {
+            stopped = false
+            running.broadcast()
+        }
+    }
+
+    static func stop(thenStart: Bool = false) {
+        running.withLock { stopped = true }
+        DispatchQueue.global().async {
+            run(["stop"])
+            if thenStart { start() }
+        }
+    }
+
+    /// Blocks in read(), so watching costs nothing while nothing happens.
+    func watch() {
+        Thread.detachNewThread { [weak self] in
+            // After an update the old service keeps running for the sake of its
+            // sessions. With none, nothing is lost by replacing it.
+            if let s = Service.status(), !s.current, s.sessions == 0 { Service.run(["stop"]) }
+            while let self {
+                Service.running.withLock { while Service.stopped { Service.running.wait() } }
+                // Also starts the service if it is not running.
+                Service.run(["ls"])
+                self.follow()
+                DispatchQueue.main.async { self.onWorld(World()) }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+    }
+
+    private func follow() {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let path = Array(Service.socketPath.utf8)
+        guard path.count < MemoryLayout.size(ofValue: addr.sun_path) else { return }
+        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: path) }
+        let ok = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard ok == 0 else { return }
+        let body = Array(#"{"do":"watch"}"#.utf8)
+        let frame: [UInt8] = [1, UInt8(body.count), 0, 0, 0] + body
+        guard write(fd, frame, frame.count) == frame.count else { return }
+        while let head = read(fd, 5) {
+            let len = Int(head[1]) | Int(head[2]) << 8 | Int(head[3]) << 16 | Int(head[4]) << 24
+            guard let data = read(fd, len) else { return }
+            guard head[0] == 14, let w = Service.world(Data(data)) else { continue }
+            DispatchQueue.main.async { self.onWorld(w) }
+        }
+    }
+
+    private static func world(_ d: Data) -> World? {
+        if let w = try? JSONDecoder().decode(World.self, from: d) { return w }
+        // A service from before there were spaces: all in one, until it is restarted.
+        guard let old = try? JSONDecoder().decode([Session].self, from: d) else { return nil }
+        let items = old.map { Item(id: $0.id, group: false, name: "", color: "", mute: "", collapsed: false, tabs: [], root: Node(id: 0, session: $0.id, down: false, ratio: 0, parts: [])) }
+        return World(sessions: old, layout: Layout(spaces: [Space(id: 0, name: "Home", icon: "house.fill", color: "blue", folder: "", env: [:], mute: "", items: items)]))
+    }
+
+    /// Changes run one after the other, in the order they were made.
+    private static let changes = DispatchQueue(label: "gmux.changes", qos: .userInitiated)
+
+    static func change(_ args: [String], _ done: @escaping (Int?) -> Void = { _ in }) {
+        changes.async {
+            let r = run(args)
+            DispatchQueue.main.async {
+                if r.code == 0 { return done(Int(r.out)) }
+                let a = NSAlert()
+                a.messageText = "That did not work"
+                a.informativeText = r.out
+                a.runModal()
+            }
+        }
+    }
+
+    static func edit(_ op: String, _ fields: [String: Any?], _ done: @escaping (Int?) -> Void = { _ in }) {
+        var e = fields.compactMapValues { $0 }
+        e["op"] = op
+        change(["edit", String(decoding: try! JSONSerialization.data(withJSONObject: e), as: UTF8.self)], done)
+    }
+
+    private func read(_ fd: Int32, _ count: Int) -> [UInt8]? {
+        var buf = [UInt8](repeating: 0, count: count)
+        var got = 0
+        while got < count {
+            let n = buf.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress! + got, count - got) }
+            if n <= 0 { return nil }
+            got += n
+        }
+        return buf
+    }
+
+    @discardableResult
+    static func run(_ args: [String], env: [String: String] = [:]) -> (code: Int32, out: String) {
+        let p = Process(), out = Pipe()
+        p.executableURL = tool
+        p.arguments = args
+        p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }
+        p.standardOutput = out
+        p.standardError = out
+        p.standardInput = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return (-1, "cannot run \(tool.path)") }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Starts a login shell in the folder, running the agent in it.
+    static func new(in folder: String, agent: Agent, size: String?, place: [String: Any]) -> (code: Int32, out: String) {
+        let resources = Bundle.main.resourcePath!
+        start()
+        let place = String(decoding: try! JSONSerialization.data(withJSONObject: place), as: UTF8.self)
+        return run(["new", "-C", folder, "--place", place, "--agent", agent.rawValue] + (size.map { ["--size", $0] } ?? []), env: [
+            "TERM": "xterm-ghostty", "TERMINFO": resources + "/terminfo", "COLORTERM": "truecolor",
+            "TERM_PROGRAM": "ghostty", "TERM_PROGRAM_VERSION": "1.4.0", "GHOSTTY_RESOURCES_DIR": resources + "/ghostty",
+            "LANG": ProcessInfo.processInfo.environment["LANG"] ?? "en_US.UTF-8",
+        ])
+    }
+}

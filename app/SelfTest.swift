@@ -1,0 +1,338 @@
+import AppKit
+import GhosttyKit
+import IOSurface
+
+/// A number for what is on screen: samples the picture Ghostty last handed over.
+private func pixels(_ contents: Any?) -> Int {
+    guard let c = contents as AnyObject?, CFGetTypeID(c) == IOSurfaceGetTypeID() else { return 0 }
+    let s = c as! IOSurfaceRef
+    IOSurfaceLock(s, .readOnly, nil)
+    defer { IOSurfaceUnlock(s, .readOnly, nil) }
+    let (w, h, row) = (IOSurfaceGetWidth(s), IOSurfaceGetHeight(s), IOSurfaceGetBytesPerRow(s))
+    let base = IOSurfaceGetBaseAddress(s), px = max(4, IOSurfaceGetBytesPerElement(s))
+    var hash: UInt64 = 1469598103934665603
+    var y = 0
+    while y < h {
+        let line = base + y * row
+        var x = y % 5
+        while x < w { hash = (hash ^ UInt64(line.loadUnaligned(fromByteOffset: x * px, as: UInt32.self))) &* 1099511628211; x += 5 }
+        y += 4
+    }
+    return Int(truncatingIfNeeded: hash)
+}
+
+/// Something held over a view, without a hand.
+final class Drop: NSObject, NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard(name: .init("gmux-test")), draggingLocation: NSPoint
+    init(_ c: Cargo, _ at: NSPoint) {
+        draggingLocation = at
+        draggingPasteboard.declareTypes([.gmux], owner: nil)
+        draggingPasteboard.setString(c.text, forType: .gmux)
+    }
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .move }
+    var draggedImageLocation: NSPoint { draggingLocation }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to _: NSPoint) {}
+    func enumerateDraggingItems(options _: NSDraggingItemEnumerationOptions, for _: NSView?, classes _: [AnyClass], searchOptions _: [NSPasteboard.ReadingOptionKey: Any], using _: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func resetSpringLoading() {}
+}
+
+/// Started with GMUX_TEST=<name>, in a window that stays in the background.
+extension Controller {
+    /// Key press to new picture, and how long the main thread is held up.
+    func measure() {
+        guard let v = stage.current?.term, let layer = v.layer else { return }
+        var stalls: [Double] = [], times: [Double] = []
+        let lock = NSLock()
+        var done = false
+        Thread.detachNewThread {
+            Thread.current.qualityOfService = .userInteractive
+            while !done {
+                let t = CACurrentMediaTime(), sem = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async { sem.signal() }
+                sem.wait()
+                lock.withLock { stalls.append((CACurrentMediaTime() - t) * 1000) }
+                usleep(1000)
+            }
+        }
+        Thread.detachNewThread {
+            Thread.current.qualityOfService = .userInteractive
+            func picture() -> Int { pixels(layer.contents) }
+            for _ in 0..<120 {
+                let before = picture(), t = CACurrentMediaTime()
+                DispatchQueue.main.async {
+                    let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: self.window.windowNumber,
+                                             context: nil, characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7)!
+                    v.keyDown(with: e)
+                }
+                while picture() == before, CACurrentMediaTime() - t < 0.2 { usleep(100) }
+                times.append((CACurrentMediaTime() - t) * 1000)
+                usleep(UInt32.random(in: 25000...45000))
+            }
+            done = true
+            func p(_ a: [Double], _ q: Double) -> String { String(format: "%.1f", a.sorted()[Int(Double(a.count - 1) * q)]) }
+            lock.withLock {
+                let line = "key→picture ms  median \(p(times, 0.5))  p95 \(p(times, 0.95))  max \(p(times, 1))   main thread held ms  p95 \(p(stalls, 0.95))  p99 \(p(stalls, 0.99))  max \(p(stalls, 1))\n"
+                try? line.write(toFile: ProcessInfo.processInfo.environment["GMUX_OUT"] ?? "/dev/stdout", atomically: false, encoding: .utf8)
+            }
+            exit(0)
+        }
+    }
+
+    /// Trackpad scrolling as it arrives from the system, 120 times a second:
+    /// how many new pictures come out, and how evenly.
+    func measureScroll() {
+        guard let v = stage.current?.term, let layer = v.layer, let surface = v.surface else { return }
+        ghostty_surface_mouse_pos(surface, 400, 300, GHOSTTY_MODS_NONE)
+        Thread.detachNewThread {
+            Thread.current.qualityOfService = .userInteractive
+            func picture() -> Int { pixels(layer.contents) }
+            var seen: [Double] = [], last = picture(), next = CACurrentMediaTime()
+            let start = next, n = 240
+            var sent = 0, lastSent = start, first = 0.0
+            while CACurrentMediaTime() - start < 3.5 {
+                let now = CACurrentMediaTime()
+                if sent < n, now >= next {
+                    let dy = sent < n / 2 ? 12.0 : -12.0
+                    DispatchQueue.main.async { ghostty_surface_mouse_scroll(surface, 0, dy, 1) }
+                    sent += 1
+                    next += 1.0 / 120
+                    lastSent = now
+                }
+                let p = picture()
+                if p != last { last = p; seen.append(now); if first == 0 { first = now - start } }
+                usleep(100)
+            }
+            let moving = seen.filter { $0 <= lastSent }, gaps = zip(moving.dropFirst(), moving).map { ($0 - $1) * 1000 }.sorted()
+            func p(_ q: Double) -> String { gaps.isEmpty ? "-" : String(format: "%.0f", gaps[Int(Double(gaps.count - 1) * q)]) }
+            let line = String(format: "scroll 2 s: %d pictures, first after %.0f ms, keeps moving %.0f ms after the finger stops; gap ms ", moving.count, first * 1000, ((seen.last ?? lastSent) - lastSent) * 1000) + "median \(p(0.5)) p95 \(p(0.95)) max \(p(1))\n"
+            try? line.write(toFile: ProcessInfo.processInfo.environment["GMUX_OUT"] ?? "/dev/stdout", atomically: false, encoding: .utf8)
+            exit(0)
+        }
+    }
+
+    /// For tests/app.sh: real key events through the whole path, without
+    /// taking the keyboard from whoever is using the Mac.
+    func typeKeys() {
+        func press(_ chars: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags = [], bare: String? = nil) {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                         context: nil, characters: chars, charactersIgnoringModifiers: bare ?? chars, isARepeat: false, keyCode: code)!
+                if type == .keyDown, mods.contains(.command) { _ = stage.current?.term.performKeyEquivalent(with: e) } else if type == .keyDown { stage.current?.term.keyDown(with: e) } else { stage.current?.term.keyUp(with: e) }
+            }
+        }
+        press("h", 4); press("i", 34); press(" ", 49); press("A", 0, .shift, bare: "A"); press("ř", 23); press("x", 7)
+        press("\u{7f}", 51)
+        stage.current?.term.insertText("🎉 diktát", replacementRange: NSRange(location: NSNotFound, length: 0))
+        press("\r", 36)
+        // Apart, as control-C throws away what was not read yet.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            press("\u{F702}", 123, [.function, .numericPad])
+            press("\u{3}", 8, .control, bare: "c")
+            press("1", 18, .command)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { press("z", 6); press("\r", 36) }
+    }
+
+    /// The panel's window number for a screenshot, and what searches find.
+    func tryPicker() {
+        let t = CACurrentMediaTime()
+        palette.open(newPage(), over: window)
+        print(String(format: "panel opens in %.1f ms", (CACurrentMediaTime() - t) * 1000))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+            func look(_ q: String) {
+                let t = CACurrentMediaTime()
+                palette.type(q)
+                print(String(format: "%-12@ %.1f ms  ", q as NSString, (CACurrentMediaTime() - t) * 1000) + palette.shown.prefix(4).map(\.title).joined(separator: "  |  "))
+            }
+            for q in ["gmux", "gmx", "~/work/be", "zzzqqq"] { look(q) }
+            palette.open(commandPage(), over: window)
+            for q in ["", "color", "quit", "split", "send", "icon", "web"] { look(q) }
+            let m = NSMenu()
+            bar.fill(m)
+            print(m.items.map { "   | " + ($0.isSeparatorItem ? "---" : $0.title) }.joined(separator: "\n"))
+            palette.type("")
+            print("window", palette.window.windowNumber, window.windowNumber)
+            fflush(stdout)
+        }
+    }
+
+    /// Spaces, splits, groups and ending, through the functions the menus call.
+    func tryWalk() {
+        var steps: [(what: String, act: () -> Void, see: () -> (String, Bool), want: String)] = [], bad = 0, mark = 0.0
+        func now() -> String {
+            let v = stage.visible.map { "\($0.session)" + ($0.isHidden || $0.alphaValue < 1 ? "?" : "") }.sorted().joined(separator: ",")
+            return "\(current?.name ?? "-") [\(v)] focus \(focused ?? 0)" + (stage.current?.term === window.firstResponder ? "" : " KEYBOARD ELSEWHERE")
+        }
+        func step(_ what: String, _ want: String, _ f: @escaping () -> Void) {
+            steps.append((what, f, { let n = now(); return (n, n.hasPrefix(want) && !n.contains("ELSEWHERE")) }, want))
+        }
+        let names = Dictionary(world.sessions.map { ($0.name, $0.id) }) { a, _ in a }
+        func n(_ s: String) -> Int { names[s] ?? 0 }
+        func tab(_ s: String) -> Int { world.layout.tab(with: n(s))?.id ?? 0 }
+        func have() -> Int { world.layout.tab(with: n("shop"))?.sessions.count ?? 0 }
+        step("choose gmux", "Home [\(n("gmux"))] focus \(n("gmux"))") { self.select(session: n("gmux")) }
+        step("choose a split's part", "Home [\([n("shop"), n("logs"), n("review")].map(String.init).sorted().joined(separator: ","))] focus \(n("logs"))") { self.select(session: n("logs")) }
+        step("part to the left", "Home [\([n("shop"), n("logs"), n("review")].map(String.init).sorted().joined(separator: ","))] focus \(n("shop"))") { self.paneLeft() }
+        step("next space", "Client Work [\(n("invoices"))]") { self.nextSpace() }
+        step("third space", "Lab [\(n("shader"))]") { self.go(self.world.layout.spaces[2].id) }
+        step("back home, same part", "Home [\([n("shop"), n("logs"), n("review")].map(String.init).sorted().joined(separator: ","))] focus \(n("shop"))") { self.go(self.world.layout.spaces[0].id) }
+        step("take review out", "Home [\([n("shop"), n("logs")].map(String.init).sorted().joined(separator: ","))]") { self.takeOut(n("review")) { _ in } }
+        step("send the split to Lab", "Home [\(n("review"))]") { self.send(tab("shop"), to: self.world.layout.spaces[2].id) }
+        step("follow it", "Lab [\([n("shop"), n("logs")].map(String.init).sorted().joined(separator: ","))] focus \(n("logs"))") { self.select(session: n("logs")) }
+        step("end a shell in it", "Lab [\(n("shop"))] focus \(n("shop"))") { self.end([n("logs")]) }
+        step("group into a split", "Home [\([n("api"), n("web")].map(String.init).sorted().joined(separator: ","))]") {
+            Service.edit("group_to_split", ["id": self.world.layout.group(of: tab("api"))!.id]) { _ in self.select(session: n("web")) }
+        }
+        step("split with a new shell", "Home [") { self.split(n("web"), down: true) }
+
+        // Dragging, shortcuts and calling for attention.
+        func order() -> String {
+            func name(_ t: Item) -> String { t.sessions.map { session($0)?.name ?? "?" }.joined(separator: "|") }
+            return current!.items.map { $0.group ? "{" + $0.tabs.map(name).joined(separator: " ") + "}" : name($0) }.joined(separator: " ")
+        }
+        func check(_ what: String, _ want: String, _ f: @escaping () -> Void, _ see: @escaping () -> String = order) {
+            steps.append((what, f, { let n = see(); return (n, n == want) }, want))
+        }
+        func key(_ s: String, _ m: NSEvent.ModifierFlags) {
+            let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: 0)!
+            if !NSApp.mainMenu!.performKeyEquivalent(with: e) { print("    no menu item for", s) }
+        }
+        let line = { [self] in sidebar.line(tab($0)) }
+        check("three parts", "3", {}, { [self] in String(stage.visible.count) })
+        check("drag notes to the top", "notes gmux api|web|tmp orbit review", { self.sidebar.drop(.item(tab("notes")), 0, false) })
+        check("drag notes down", "gmux api|web|tmp notes orbit review", { self.sidebar.drop(.item(tab("notes")), line("orbit"), false) })
+        check("drag to the very end", "gmux api|web|tmp orbit review notes", { self.sidebar.drop(.item(tab("notes")), 999, false) })
+        check("drag review onto orbit", "gmux api|web|tmp orbit|review notes", { self.sidebar.drop(.item(tab("review")), line("orbit"), true) })
+        check("drag web out of a split", "gmux api|tmp orbit|review web notes", { self.sidebar.drop(.session(n("web")), line("notes"), false) })
+        check("group gmux", "{gmux} api|tmp orbit|review web notes", { Service.edit("group", ["tabs": [tab("gmux")], "name": "G"]) })
+        check("drag web into the group", "{gmux web} api|tmp orbit|review notes", { self.sidebar.drop(.item(tab("web")), 0, true) })
+        check("reorder in the group", "{web gmux} api|tmp orbit|review notes", { self.sidebar.drop(.item(tab("web")), line("gmux"), false) })
+        check("ctrl 2", "Client Work", { key("2", .control) }, { self.current!.name })
+        check("cmd ctrl left", "Home", { key(String(UnicodeScalar(NSLeftArrowFunctionKey)!), [.command, .control]) }, { self.current!.name })
+        check("cmd 1", "web", { key("1", .command) }, { self.focused.flatMap { self.session($0)?.name } ?? "-" })
+        check("cmd K", "true", { key("k", .command) }, { String(self.palette.window.isVisible) })
+        // States, and going to whoever waits.
+        func tell(_ who: String, _ code: String) { Service.run(["send", String(n(who)), "--force", "\\033]7501;state=\(code)\\007"]) }
+        func is_(_ who: String) -> String { session(n(who)).map { "\($0.doing) \($0.message ?? "") \($0.attention)" } ?? "-" }
+        let at = { [self] in (current?.name ?? "-") + " " + (focused.flatMap { session($0)?.name } ?? "-") }
+        check("orbit asks", "approval Apply? true", { self.palette.close(); tell("orbit", "blocked:kind=permission:msg=QXBwbHk/") }, { is_("orbit") })
+        check("web finishes unseen", "done  true", { self.select(session: n("gmux")); tell("web", "done") }, { is_("web") })
+        check("invoices fails", "error  true", { tell("invoices", "error") }, { is_("invoices") })
+        check("shader asks", "question  true", { tell("shader", "blocked:kind=question") }, { is_("shader") })
+        check("next here: the blocked", "Home orbit", { key("u", [.command, .shift]) }, at)
+        check("next here: the finished", "Home web", { key("u", [.command, .shift]) }, at)
+        check("looking settles it", "idle  false", {}, { is_("web") })
+        check("next elsewhere: blocked", "Lab shader", { key("u", [.command, .option]) }, at)
+        check("next elsewhere again", "Home orbit", { key("u", [.command, .option]) }, at)
+        check("mute orbit's tab", "approval Apply? false", { Service.edit("set", ["id": tab("orbit"), "mute": "all"]) }, { is_("orbit") })
+        check("and the sound of all", "error  false", { Service.edit("set", ["id": self.world.layout.spaces[1].id, "mute": "all"]) }, { is_("invoices") })
+        check("unmute", "approval Apply? true", { Service.edit("set", ["id": tab("orbit"), "mute": ""]) }, { is_("orbit") })
+        // Written commands.
+        let first = { [self] (q: String) in typed(q).first.map { $0.title } ?? "-" }
+        check("write: claude /tmp", "Claude in tmp", {}, { first("claude /private/tmp") })
+        check("write: split codex", "Codex in tmp to the right", {}, { first("split codex /private/tmp") })
+        check("write: @space", "Codex in tmp @ Lab", {}, { first("codex /private/tmp @lab") })
+        check("write: send", "Send “orbit + review” to Lab", {}, { first("send lab") })
+        check("write: a path", "tmp", {}, { first("/private/tmp").components(separatedBy: " ").last! })
+        check("write: only a search", "-", {}, { first("review the") })
+        check("run: space lab", "Lab", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("space lab"); self.palette.press() }, { self.current!.name })
+        check("run: go web", "Home web", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("go web"); self.palette.press() }, at)
+        check("run: down sh /tmp", "2", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("down sh /private/tmp"); self.palette.press() }, { String(self.stage.visible.count) })
+        check("run: size 30", "30", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("size 30"); self.palette.press() }, {
+            let r = self.tab!.root!; return String(Int(((r.parts[1].sessions.contains(self.focused!) ? 1 - r.ratio : r.ratio) * 100).rounded()))
+        })
+        // Parts by keyboard and by dropping, with the mouse where it would be.
+        func arrow(_ k: Int, _ m: NSEvent.ModifierFlags) { key(String(UnicodeScalar(k)!), m) }
+        let parts = { [self] in stage.visible.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }.map { session($0.session)?.name ?? "?" }.joined(separator: " ") }
+        check("swap upwards", "tmp web", { self.select(session: n("web")); if self.stage.neighbour(0, 1) != nil { arrow(NSDownArrowFunctionKey, [.command, .option, .shift]) } }, parts)
+        check("divider by keyboard", "true", { mark = self.tab!.root!.ratio; arrow(NSUpArrowFunctionKey, [.command, .option, .control]) }, { String(abs(abs(self.tab!.root!.ratio - mark) - 0.05) < 0.001) })
+        check("zoom", "1", { key("\r", [.command, .shift]) }, { String(self.stage.visible.filter { !$0.isHidden }.count) })
+        check("zoom back", "2", { key("\r", [.command, .shift]) }, { String(self.stage.visible.filter { !$0.isHidden }.count) })
+        func drop(_ c: Cargo, _ who: String, _ x: CGFloat, _ y: CGFloat) {
+            let f = stage.pane(n(who))!.frame, d = Drop(c, stage.convert(NSPoint(x: f.minX + f.width * x, y: f.minY + f.height * y), to: nil))
+            if stage.draggingEntered(d) == .move { _ = stage.performDragOperation(d) } else { print("    refused") }
+        }
+        check("drop notes on the left", "tmp notes web", { drop(.item(tab("notes")), "web", 0.05, 0.5) }, parts)
+        check("drop in the middle swaps", "tmp web notes", { drop(.session(n("notes")), "web", 0.5, 0.5) }, parts)
+        check("drop a part on top", "tmp notes web", { drop(.session(n("notes")), "web", 0.5, 0.05) }, parts)
+        check("a part on itself", "tmp notes web", { drop(.session(n("web")), "web", 0.05, 0.5) }, parts)
+        // Mouse events for whatever lies under the pointer.
+        var under: NSView?
+        func mouse(_ t: NSEvent.EventType, _ p: NSPoint) {
+            let e = NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            switch t {
+            case .leftMouseDown:
+                under = window.contentView!.superview!.hitTest(p)
+                under?.mouseDown(with: e)
+            case .leftMouseDragged: under?.mouseDragged(with: e)
+            default: under?.mouseUp(with: e)
+            }
+        }
+        func frames() -> [NSRect] { stage.visible.map(\.frame) }
+        var shape: [NSRect] = []
+        check("divider by mouse", "true", {
+            let l = self.stage.subviews.compactMap { $0 as? Line }.first { !$0.isHidden }!, p = l.superview!.convert(NSPoint(x: l.frame.midX, y: l.frame.midY), to: nil)
+            shape = frames()
+            mouse(.leftMouseDown, p); mouse(.leftMouseDragged, NSPoint(x: p.x + 70, y: p.y + 70)); mouse(.leftMouseUp, NSPoint(x: p.x + 70, y: p.y + 70))
+        }, { String(frames() != shape) })
+        check("feature off", "false", { Service.edit("option", ["key": "context", "on": false]) }, { String(self.world.layout.on("context")) })
+        check("and on", "true", { Service.edit("option", ["key": "context", "on": true]) }, { String(self.world.layout.on("context")) })
+check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group(of: tab("gmux"))!.id, "collapsed": true]) }, { String(self.sidebar.line(tab("gmux"))) })
+        var i = 0
+        func go() {
+            guard i < steps.count else {
+                print("window 0", window.windowNumber)
+                print(bad == 0 ? "walk: all \(i) good" : "walk: \(bad) of \(i) BAD")
+                return void(fflush(stdout))
+            }
+            let s = steps[i], t = CACurrentMediaTime(), already = s.see().1
+            i += 1
+            s.act()
+            // As soon as it is right; if it was before, it has to stay so for a while.
+            func look() {
+                let (got, good) = s.see(), took = CACurrentMediaTime() - t
+                if good ? already && took < 0.5 : took < 2 { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: look) }
+                if !good { bad += 1 }
+                print(good ? "ok " : "BAD", s.what.padding(toLength: 26, withPad: " ", startingAt: 0), got, good ? "" : "  wanted " + s.want)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: go)
+            }
+            look()
+        }
+        go()
+    }
+
+    private func void(_: Int32) {}
+
+    func startTest() {
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "control": (2, tryControl), "keys": (2, typeKeys)]
+        if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
+    }
+
+    /// Start from the picker, stop, stay stopped, start again.
+    func tryControl() {
+        func say(_ s: String) { print(s, "| status:", Service.status().map { "running, \($0.sessions) sessions" } ?? "stopped", "| list:", world.sessions.count, "| terminals:", stage.panes.count); fflush(stdout) }
+        func after(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+        say("before")
+        start(Folder("/private/tmp"), .shell, [:])
+        after(2) {
+            say("picked a folder")
+            Service.stop()
+            after(2.5) {
+                say("stopped")
+                Service.start()
+                after(1.5) {
+                    say("started again")
+                    exit(0)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,159 @@
+//! How full an agent's context is and how much of the plan is used, in the
+//! agents' own numbers. Nothing is asked over the network.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::SystemTime;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Limit {
+    /// The window it counts over: `5h`, `7d`.
+    pub label: String,
+    /// Percent.
+    pub used: u8,
+    /// Seconds since 1970, 0 if unknown.
+    pub resets: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Meter {
+    pub model: String,
+    /// Percent.
+    pub context: Option<u8>,
+    pub limits: Vec<Limit>,
+}
+
+fn percent(v: &Value) -> Option<u8> {
+    v.as_f64().map(|p| p.round().clamp(0.0, 100.0) as u8)
+}
+
+fn window(minutes: u64) -> String {
+    match minutes {
+        m if m >= 1440 && m % 1440 == 0 => format!("{}d", m / 1440),
+        m if m >= 60 && m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{m}m"),
+    }
+}
+
+/// What Claude Code gives to a status line.
+pub fn claude(v: &Value) -> Meter {
+    let limits = v["rate_limits"].as_object().into_iter().flatten().filter_map(|(k, l)| {
+        let label = match k.as_str() {
+            "five_hour" => "5h".into(),
+            "seven_day" => "7d".into(),
+            k => k.replace("seven_day_", "7d ").replace("five_hour_", "5h ").replace('_', " "),
+        };
+        Some(Limit { label, used: percent(&l["used_percentage"])?, resets: l["resets_at"].as_u64().unwrap_or(0) })
+    });
+    Meter { model: v["model"]["display_name"].as_str().unwrap_or("").into(), context: percent(&v["context_window"]["used_percentage"]), limits: limits.collect() }
+}
+
+/// The last count in the end of a Codex session file.
+fn codex_tail(tail: &str) -> Option<Meter> {
+    let v: Value = tail.lines().rev().filter(|l| l.contains("\"token_count\"")).find_map(|l| serde_json::from_str(l).ok())?;
+    let p = &v["payload"];
+    let (used, size) = (p["info"]["last_token_usage"]["total_tokens"].as_f64(), p["info"]["model_context_window"].as_f64());
+    let context = used.zip(size).filter(|(_, s)| *s > 0.0).map(|(u, s)| (u / s * 100.0).round().clamp(0.0, 100.0) as u8);
+    let limits = ["primary", "secondary"].iter().filter_map(|k| {
+        let l = &p["rate_limits"][k];
+        Some(Limit { label: window(l["window_minutes"].as_u64()?), used: percent(&l["used_percent"])?, resets: l["resets_at"].as_u64().unwrap_or(0) })
+    });
+    Some(Meter { model: String::new(), context, limits: limits.collect() })
+}
+
+fn part(path: &Path, from: SeekFrom, len: u64) -> io::Result<String> {
+    let mut f = File::open(path)?;
+    f.seek(from)?;
+    let mut b = Vec::new();
+    f.take(len).read_to_end(&mut b)?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The session file Codex wrote last for this folder since `started`.
+pub fn codex(home: &Path, cwd: &str, started: SystemTime) -> Option<Meter> {
+    fn newest(dir: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        v.sort();
+        v.reverse();
+        v
+    }
+    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    let days = newest(&home.join("sessions")).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m)).take(7);
+    for f in days.flat_map(|d| newest(&d)) {
+        if let Ok(t) = f.metadata().and_then(|m| m.modified()) {
+            if t >= started {
+                files.push((t, f));
+            }
+        }
+    }
+    files.sort();
+    let here = format!("\"cwd\":{}", serde_json::to_string(cwd).ok()?);
+    let file = files.into_iter().rev().map(|f| f.1).find(|f| part(f, SeekFrom::Start(0), 256 << 10).is_ok_and(|s| s.lines().next().is_some_and(|l| l.contains(&here))))?;
+    let len = file.metadata().ok()?.len();
+    codex_tail(&part(&file, SeekFrom::Start(len.saturating_sub(256 << 10)), 256 << 10).ok()?)
+}
+
+fn read_json(p: PathBuf) -> Value {
+    fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn claude_home() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"))
+}
+
+fn quoted(p: &Path) -> String {
+    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// Settings for one start of Claude: its status line goes through `gmux
+/// meter`, which shows the person's own. Their settings are not touched.
+pub fn claude_settings(home: Option<&str>, dir: &Path) -> io::Result<PathBuf> {
+    let theirs = read_json(home.map(PathBuf::from).unwrap_or_else(claude_home).join("settings.json"));
+    let mut line = theirs["statusLine"].as_object().cloned().unwrap_or_default();
+    line.insert("type".into(), "command".into());
+    line.insert("command".into(), format!("{} meter", quoted(&std::env::current_exe()?)).into());
+    let (path, new) = (dir.join("claude-settings.json"), dir.join(format!("claude-settings.{}", std::process::id())));
+    fs::write(&new, serde_json::json!({ "statusLine": line }).to_string())?;
+    fs::rename(&new, &path)?;
+    Ok(path)
+}
+
+/// Runs as Claude's status line.
+pub fn status_line(report: impl FnOnce(Meter)) -> io::Result<i32> {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input)?;
+    let v: Value = serde_json::from_str(&input).unwrap_or_default();
+    report(claude(&v));
+    let project = PathBuf::from(v["workspace"]["project_dir"].as_str().unwrap_or("/nonexistent")).join(".claude");
+    let places = [project.join("settings.local.json"), project.join("settings.json"), claude_home().join("settings.json")];
+    let Some(own) = places.into_iter().find_map(|p| read_json(p)["statusLine"]["command"].as_str().map(str::to_string)) else { return Ok(0) };
+    let mut c = Command::new("/bin/sh").arg("-c").arg(own).stdin(Stdio::piped()).spawn()?;
+    // It may not read it all, which is its business.
+    let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
+    Ok(c.wait()?.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_both() {
+        let v = serde_json::json!({ "model": { "display_name": "Opus" }, "context_window": { "used_percentage": 41.6 },
+            "rate_limits": { "five_hour": { "used_percentage": 12, "resets_at": 99 }, "seven_day_opus": { "used_percentage": 101 }, "odd": {} } });
+        let m = claude(&v);
+        assert_eq!((m.model.as_str(), m.context), ("Opus", Some(42)));
+        assert_eq!(m.limits, [Limit { label: "5h".into(), used: 12, resets: 99 }, Limit { label: "7d opus".into(), used: 100, resets: 0 }]);
+        assert_eq!(claude(&Value::Null), Meter::default());
+
+        let line = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":50000},"model_context_window":200000},"rate_limits":{"primary":{"used_percent":6.0,"window_minutes":300,"resets_at":7},"secondary":null}}}"#;
+        let m = codex_tail(&format!("half a li\n{line}\n{{\"type\":\"other\"}}\n")).unwrap();
+        assert_eq!((m.context, m.limits), (Some(25), vec![Limit { label: "5h".into(), used: 6, resets: 7 }]));
+        assert!(codex_tail("").is_none());
+    }
+}

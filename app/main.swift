@@ -1,0 +1,451 @@
+import AppKit
+import GhosttyKit
+
+/// The window: a space's tabs on the left, the chosen one on the right.
+final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    static let test = ProcessInfo.processInfo.environment["GMUX_TEST"]
+    static let defaults = test == nil ? UserDefaults.standard : UserDefaults(suiteName: "gmux-test")!
+
+    private let service = Service()
+    var world = World()
+    /// When a session was last in use, and what of it was reported as seen.
+    private var visits: [Int: Int] = [:], visit = 0, told: [Int: Int] = [:]
+    private var spaceID = Controller.defaults.integer(forKey: "space")
+    /// The tab last used in each space, the session last used in each tab.
+    private var lastTab: [Int: Int] = [:], lastSession: [Int: Int] = [:]
+    private var wanted: Int?
+    var window: NSWindow!
+    let stage = Stage()
+    private(set) lazy var sidebar = Sidebar(self)
+    let palette = Palette(), folders = Folders()
+    var bar: MenuBar!
+    private let header = Header()
+    private let empty = NSTextField(labelWithString: "")
+
+    var current: Space? { world.layout.space(spaceID) ?? world.layout.spaces.first }
+    var tint: NSColor { Tint.color(current?.color ?? "") ?? .controlAccentColor }
+    var tab: Item? { stage.tab }
+    var focused: Int? { stage.focused }
+    func session(_ id: Int) -> Session? { world.sessions.first { $0.id == id } }
+
+    /// Its own name, or what is in it.
+    func title(_ t: Item) -> String {
+        let names = t.sessions.compactMap { session($0)?.name }
+        guard t.name.isEmpty || !t.isSplit else { return t.name }
+        return NSOrderedSet(array: names).array.map { $0 as! String }.joined(separator: " + ")
+    }
+
+    func applicationDidFinishLaunching(_: Notification) {
+        menu()
+        Ghostty.shared.onAction = { [weak self] in self?.handle($0) ?? false }
+        stage.onFocus = { [weak self] in self?.focus($0) }
+        stage.onClose = { [weak self] in self?.end([$0]) }
+        stage.onRatio = { Service.edit("ratio", ["id": $0, "ratio": $1]) }
+        stage.onDrop = { [weak self] in self?.drop($0, on: $1, $2) }
+        stage.onEven = { [weak self] in if let t = self?.tab { Service.edit("even", ["id": t.id]) } }
+        stage.paneMenu = { [weak self] id in self.map { $0.menu($0.sessionCommands(id)) } }
+
+        empty.alignment = .center
+        empty.maximumNumberOfLines = 3
+        empty.textColor = .secondaryLabelColor
+        empty.translatesAutoresizingMaskIntoConstraints = false
+        stage.addSubview(empty)
+        NSLayoutConstraint.activate([empty.centerXAnchor.constraint(equalTo: stage.centerXAnchor), empty.centerYAnchor.constraint(equalTo: stage.centerYAnchor)])
+
+        let split = NSSplitViewController()
+        let left = NSViewController(), right = NSViewController()
+        left.view = sidebar
+        // Below the title bar, so it never covers a line of text.
+        let host = NSView()
+        stage.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(stage)
+        right.view = host
+        let side = NSSplitViewItem(sidebarWithViewController: left)
+        side.minimumThickness = 200
+        side.maximumThickness = 360
+        split.addSplitViewItem(side)
+        split.addSplitViewItem(NSSplitViewItem(viewController: right))
+        NSLayoutConstraint.activate([
+            stage.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor), stage.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            stage.leadingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.leadingAnchor), stage.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            host.widthAnchor.constraint(greaterThanOrEqualToConstant: 320),
+        ])
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.title = "gmux"
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        window.delegate = self
+        let toolbar = NSToolbar()
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unifiedCompact
+        window.addTitlebarAccessoryViewController(header)
+        // The title bar continues the terminal's background.
+        let strip = NSView()
+        strip.wantsLayer = true
+        strip.layer?.backgroundColor = Ghostty.shared.background.cgColor
+        strip.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(strip)
+        NSLayoutConstraint.activate([
+            strip.topAnchor.constraint(equalTo: host.topAnchor), strip.bottomAnchor.constraint(equalTo: stage.topAnchor),
+            strip.leadingAnchor.constraint(equalTo: stage.leadingAnchor), strip.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+        ])
+        if Ghostty.shared.background.alphaComponent < 1 {
+            window.isOpaque = false
+            window.backgroundColor = .white.withAlphaComponent(0.001)
+        }
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.center()
+        if Controller.test == nil {
+            window.setFrameAutosaveName("main")
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        } else {
+            window.orderBack(nil)       // tests must not take the keyboard
+        }
+        if !window.isOpaque { ghostty_set_window_background_blur(Ghostty.shared.app, Unmanaged.passUnretained(window).toOpaque()) }
+
+        bar = MenuBar(self)
+        folders.refresh()
+        service.onWorld = { [weak self] in self?.update($0) }
+        service.watch()
+        startTest()
+    }
+
+    // MARK: what is shown
+
+    private func update(_ new: World) {
+        let was = world
+        world = new
+        for p in stage.panes where session(p.session) == nil { stage.drop(p) }
+
+        if let w = wanted, let t = world.layout.tab(with: w) {
+            wanted = nil
+            show(t, w)
+        } else if window.isVisible, let s = current {
+            if let t = s.tabs.first(where: { $0.id == tab?.id }) {
+                if t != tab { show(t, focused.flatMap { t.sessions.contains($0) ? $0 : nil }) }
+            } else {
+                // Its tab is gone: the one that took its place.
+                let old = was.layout.space(s.id)?.tabs.firstIndex { $0.id == tab?.id }
+                let near = focused.flatMap { f in s.tabs.first { $0.sessions.contains(f) } }
+                show(near ?? last(s) ?? old.flatMap { s.tabs.isEmpty ? nil : s.tabs[min($0, s.tabs.count - 1)] } ?? s.tabs.last, near == nil ? nil : focused)
+            }
+        }
+        refresh()
+    }
+
+    private func last(_ s: Space) -> Item? { s.tabs.first { $0.id == lastTab[s.id] } }
+
+    private func show(_ t: Item?, _ focus: Int?, step: Int = 0) {
+        if let t, let s = world.layout.space(of: t.id) {
+            spaceID = s.id
+            lastTab[s.id] = t.id
+            Controller.defaults.set(s.id, forKey: "space")
+        }
+        stage.tint = tint
+        stage.show(t, focus: focus ?? lastSession[t?.id ?? 0].flatMap { t!.sessions.contains($0) ? $0 : nil })
+        if let t, let f = focused { lastSession[t.id] = f }
+        seen()
+        refresh(step)
+        sidebar.reveal()
+    }
+
+    private func focus(_ id: Int) {
+        if let t = tab { lastSession[t.id] = id }
+        seen()
+        refresh()
+    }
+
+    /// Everything around the terminals, from what is known now.
+    private func refresh(_ step: Int = 0) {
+        StateView.animates = world.layout.on("animation")
+        stage.tint = tint
+        for p in stage.visible { if let s = session(p.session) { p.bar.set(s, look(s), world.layout) } }
+        sidebar.update(by: step)
+        let s = focused.flatMap(session)
+        let (name, sub) = (tab.map(title) ?? current?.name ?? "gmux", s?.detail ?? "")
+        if window.title != name { window.title = name }
+        if window.subtitle != sub { window.subtitle = sub }
+        empty.stringValue = "Nothing in “\(current?.name ?? "gmux")” yet\n⌘T starts a session\n⌘K does everything else"
+        empty.isHidden = tab != nil
+        header.set(s, world.layout)
+        palette.renew()
+        // The one in view needs no pointer to itself.
+        let waiting = world.sessions.filter { $0.attention && !isSeen($0.id) }.count
+        bar.update(waiting: world.layout.on("menubar") ? waiting : 0)
+        NSApp.dockTile.badgeLabel = waiting > 0 && world.layout.on("dock") ? String(waiting) : nil
+        seen()
+    }
+
+    private func isSeen(_ id: Int) -> Bool { (window.isKeyWindow || Controller.test != nil) && focused == id }
+
+    /// How a session looks: what just finished under someone's eyes is not news.
+    func look(_ s: Session) -> StateView.Look {
+        let d = s.doing == .done && isSeen(s.id) ? .idle : s.doing
+        return .init(doing: d, muted: d.needs ? !s.attention : world.layout.mute(s.id) == "all", progress: s.progress, busy: s.kind == .shell && s.busy)
+    }
+
+    private func seen() {
+        guard let f = focused, let s = session(f), isSeen(f) else { return }
+        visit += 1
+        visits[f] = visit
+        if s.doing == .done || s.doing == .error, told[f] != s.since {
+            told[f] = s.since
+            Service.change(["seen", String(f)])
+        }
+    }
+
+    /// Who waits, the blocked ones first, then who was not looked at longest.
+    func wanting(_ all: [Session]) -> [Session] {
+        all.filter(\.attention).sorted {
+            ($0.doing.blocked ? 0 : 1, visits[$0.id] ?? 0, $0.since ?? 0) < ($1.doing.blocked ? 0 : 1, visits[$1.id] ?? 0, $1.since ?? 0)
+        }
+    }
+
+    func waiting(here: Bool) -> [Session] {
+        let mine = Set(current?.sessions ?? [])
+        return wanting(world.sessions.filter { mine.contains($0.id) == here && $0.id != focused })
+    }
+
+    // MARK: going places
+
+    func select(tab id: Int) { if let t = world.layout.item(id), !t.group { show(t, nil) } }
+
+    func select(session id: Int) {
+        guard let t = world.layout.tab(with: id) else { return }
+        let from = index(spaceID), s = world.layout.space(of: t.id)
+        show(t, id, step: index(s?.id ?? 0) - from)
+        stage.focus(id)
+    }
+
+    private func index(_ space: Int) -> Int { world.layout.spaces.firstIndex { $0.id == space } ?? 0 }
+
+    func go(_ space: Int) {
+        guard let s = world.layout.space(space) else {
+            // Just made; the list with it is on its way.
+            spaceID = space
+            return
+        }
+        let step = index(space) - index(spaceID)
+        spaceID = space
+        Controller.defaults.set(space, forKey: "space")
+        show(last(s) ?? s.tabs.first, nil, step: step)
+    }
+
+    func stepSpace(_ by: Int) {
+        let all = world.layout.spaces, i = index(spaceID) + by
+        if all.indices.contains(i) { go(all[i].id) }
+    }
+
+    private func step(_ by: Int) {
+        let all = current?.tabs ?? []
+        guard !all.isEmpty else { return }
+        let i = all.firstIndex { $0.id == tab?.id } ?? 0
+        show(all[(i + by + all.count) % all.count], nil)
+    }
+
+    // MARK: changing things
+
+    func send(_ item: Int, to space: Int) { Service.edit("move", ["id": item, "space": space]) }
+
+    /// A session out of its split; `done` gets its new tab.
+    func takeOut(_ session: Int, _ done: @escaping (Int) -> Void) {
+        guard let t = world.layout.tab(with: session) else { return }
+        guard t.isSplit else { return done(t.id) }
+        Service.edit("break", ["session": session]) { if let id = $0 { done(id) } }
+    }
+
+    func split(_ id: Int, down: Bool, _ agent: Agent = .shell) {
+        guard let s = session(id) else { return }
+        start(Folder(s.cwd), agent, ["split": id, "down": down])
+    }
+
+    func start(_ folder: Folder, _ agent: Agent, _ place: [String: Any]) {
+        // At the size it will have, so nothing has to be drawn twice.
+        var size = stage.current?.term.grid ?? Controller.defaults.string(forKey: "grid")
+        if place["split"] == nil, !(tab?.isSplit ?? false), let size { Controller.defaults.set(size, forKey: "grid") }
+        if place["split"] == nil, tab?.isSplit ?? false { size = Controller.defaults.string(forKey: "grid") }
+        if place["split"] != nil, let g = size?.split(separator: "x").compactMap({ Int($0) }), g.count == 2 {
+            size = place["down"] as? Bool == true ? "\(g[0])x\(max(g[1] / 2 - 2, 2))" : "\(max(g[0] / 2 - 1, 2))x\(max(g[1] - 1, 2))"
+        }
+        present(nil)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Service.new(in: folder.path, agent: agent, size: size, place: place)
+            DispatchQueue.main.async {
+                if let id = Int(r.out), r.code == 0 {
+                    self.wanted = id
+                    self.update(self.world)
+                } else {
+                    let a = NSAlert()
+                    a.messageText = "The session did not start"
+                    a.informativeText = r.out
+                    a.runModal()
+                }
+            }
+        }
+    }
+
+    /// Brings the window back, with this session if one is given.
+    func present(_ id: Int?) {
+        if Controller.test == nil {
+            NSApp.setActivationPolicy(.regular)
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        }
+        if let id { select(session: id) } else if tab == nil { update(world) }
+    }
+
+    private func open(_ p: Page) {
+        if Controller.test == nil { NSApp.activate() }
+        palette.open(p, over: window)
+        folders.refresh { [weak self] in self?.palette.reload() }
+    }
+
+    @objc func newSession() { open(newPage()) }
+    @objc func commands() { open(commandPage()) }
+    @objc func addSpace() { open(newSpace()) }
+    @objc func splitRight() { if let f = focused { split(f, down: false) } }
+    @objc func splitDown() { if let f = focused { split(f, down: true) } }
+    @objc func endSession() { if let f = focused { end([f]) } }
+    @objc func endTab() { if let t = tab { end(t.sessions) } }
+    @objc func endSpace() { if let s = current { end(s.sessions) } }
+    @objc func endAll() { end(world.sessions.map(\.id)) }
+    @objc func goto(_ i: NSMenuItem) { if let all = current?.tabs, all.indices.contains(i.tag) { show(all[i.tag], nil) } }
+    @objc func gotoSpace(_ i: NSMenuItem) { if world.layout.spaces.indices.contains(i.tag) { go(world.layout.spaces[i.tag].id) } }
+    @objc func next() { step(1) }
+    @objc func previous() { step(-1) }
+    @objc func nextSpace() { stepSpace(1) }
+    @objc func previousSpace() { stepSpace(-1) }
+    @objc func nextHere() { if let s = waiting(here: true).first { select(session: s.id) } else { NSSound.beep() } }
+    @objc func nextElsewhere() { if let s = waiting(here: false).first { select(session: s.id) } else { NSSound.beep() } }
+    @objc func settings() { open(settingsPage()) }
+    @objc func zoom() { stage.zoomed.toggle() }
+    @objc func arrowKey(_ i: NSMenuItem) {
+        let (dx, dy) = [(-1, 0), (1, 0), (0, -1), (0, 1)][i.tag % 10]
+        if i.tag < 10 { stage.grow(dx, dy) } else if i.tag < 20 { swap(dx, dy) } else if let t = tab { shift(t, dy) }
+    }
+
+    func swap(_ dx: Int, _ dy: Int) {
+        if let f = focused, let n = stage.neighbour(CGFloat(dx), CGFloat(dy)) { Service.edit("swap", ["a": f, "b": n]) }
+    }
+
+    /// Up or down among its neighbours.
+    func shift(_ i: Item, _ by: Int) {
+        guard let s = world.layout.space(of: i.id) else { return }
+        let g = world.layout.group(of: i.id), list = g?.tabs ?? s.items
+        guard let n = list.firstIndex(where: { $0.id == i.id }), list.indices.contains(n + by) else { return }
+        Service.edit("move", ["id": i.id, "space": s.id, "group": g?.id, "at": n + by])
+    }
+
+    /// Something was dropped on a part: on an edge it goes there, in the middle they change places.
+    private func drop(_ cargo: Cargo, on session: Int, _ side: Stage.Side) {
+        let f: [String: Any] = ["with": session, "down": side == .top || side == .bottom, "before": side == .left || side == .top]
+        switch cargo {
+        case let .session(x):
+            if side == .middle { Service.edit("swap", ["a": x, "b": session]) } else { Service.edit("join", f.merging(["session": x]) { $1 }) }
+        case let .item(i):
+            if let x = world.layout.item(i), !x.isSplit, side == .middle, let a = x.sessions.first { Service.edit("swap", ["a": a, "b": session]) } else { Service.edit("join_tab", f.merging(["id": i]) { $1 }) }
+        }
+    }
+
+    @objc func paneLeft() { if let s = stage.neighbour(-1, 0) { stage.focus(s) } }
+    @objc func paneRight() { if let s = stage.neighbour(1, 0) { stage.focus(s) } }
+    @objc func paneUp() { if let s = stage.neighbour(0, -1) { stage.focus(s) } }
+    @objc func paneDown() { if let s = stage.neighbour(0, 1) { stage.focus(s) } }
+
+    private func handle(_ a: ghostty_action_s) -> Bool {
+        switch a.tag {
+        case GHOSTTY_ACTION_NEW_TAB, GHOSTTY_ACTION_NEW_WINDOW: newSession()
+        case GHOSTTY_ACTION_NEW_SPLIT:
+            let d = a.action.new_split
+            if d == GHOSTTY_SPLIT_DIRECTION_DOWN || d == GHOSTTY_SPLIT_DIRECTION_UP { splitDown() } else { splitRight() }
+        case GHOSTTY_ACTION_GOTO_TAB:
+            let n = Int(a.action.goto_tab.rawValue), all = current?.tabs ?? []
+            if n == -1 { step(-1) } else if n == -2 { step(1) } else if n == -3, let t = all.last { show(t, nil) } else if all.indices.contains(n - 1) { show(all[n - 1], nil) }
+        default: return false
+        }
+        return true
+    }
+
+    // MARK: window
+
+    /// The window goes, the menu bar item and the sessions stay.
+    func windowWillClose(_: Notification) {
+        stage.clear()
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
+    @objc func closeToMenuBar() { window.performClose(nil) }
+    func reallyQuit() { NSApp.terminate(nil) }
+
+    func windowDidBecomeKey(_: Notification) { keyChanged(true) }
+    func windowDidResignKey(_: Notification) { keyChanged(false) }
+    private func keyChanged(_ on: Bool) {
+        ghostty_app_set_focus(Ghostty.shared.app, on)
+        stage.visible.forEach { $0.term.windowFocus(on) }
+        if on {
+            seen()
+            refresh()
+        }
+    }
+    func windowDidChangeOcclusionState(_: Notification) { stage.visible.forEach { $0.term.setVisible(stage.onScreen) } }
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        present(nil)
+        return true
+    }
+
+    private func menu() {
+        let main = NSMenu()
+        func add(_ title: String, _ items: [NSMenuItem]) {
+            let m = NSMenu(title: title), holder = NSMenuItem()
+            items.forEach(m.addItem)
+            holder.submenu = m
+            main.addItem(holder)
+        }
+        func item(_ t: String, _ a: Selector, _ k: String, _ m: NSEvent.ModifierFlags = .command, tag: Int = 0) -> NSMenuItem {
+            let i = NSMenuItem(title: t, action: a, keyEquivalent: k)
+            i.keyEquivalentModifierMask = m
+            i.tag = tag
+            return i
+        }
+        func arrow(_ k: Int) -> String { String(UnicodeScalar(k)!) }
+        let (up, down, left, right) = (arrow(NSUpArrowFunctionKey), arrow(NSDownArrowFunctionKey), arrow(NSLeftArrowFunctionKey), arrow(NSRightArrowFunctionKey))
+        add("gmux", [
+            item("Command Palette…", #selector(commands), "k"), item("Settings…", #selector(settings), ","), .separator(), item("Hide gmux", #selector(NSApplication.hide), "h"),
+            item("Close to Menu Bar", #selector(closeToMenuBar), "q"), item("Quit gmux, Keep Sessions Running", #selector(NSApplication.terminate), "q", [.command, .option]),
+        ])
+        add("Session", [
+            item("New Session…", #selector(newSession), "t"), item("Split Right", #selector(splitRight), "d"), item("Split Down", #selector(splitDown), "d", [.command, .shift]), .separator(),
+            item("End Session", #selector(endSession), "w"), item("End Whole Split", #selector(endTab), "w", [.command, .shift]),
+            item("End All in This Space…", #selector(endSpace), ""), item("End All Sessions…", #selector(endAll), "w", [.command, .option]),
+        ])
+        add("Edit", [item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll), "a")])
+        add("Space", [
+            item("New Space…", #selector(addSpace), "n", [.command, .shift]), item("Next Space", #selector(nextSpace), right, [.command, .control]), item("Previous Space", #selector(previousSpace), left, [.command, .control]), .separator(),
+        ] + (1...9).map { item("Space \($0)", #selector(gotoSpace(_:)), String($0), .control, tag: $0 - 1) })
+        let ways = [("Left", left), ("Right", right), ("Up", up), ("Down", down)]
+        add("Split", [item("Zoom This Part", #selector(zoom), "\r", [.command, .shift]), .separator()]
+            + ways.enumerated().map { item("Move Divider \($1.0)", #selector(arrowKey(_:)), $1.1, [.command, .option, .control], tag: $0) } + [.separator()]
+            + ways.enumerated().map { item("Swap \($1.0)", #selector(arrowKey(_:)), $1.1, [.command, .option, .shift], tag: 10 + $0) } + [.separator()]
+            + [item("Move Tab Up", #selector(arrowKey(_:)), up, [.command, .control, .shift], tag: 22), item("Move Tab Down", #selector(arrowKey(_:)), down, [.command, .control, .shift], tag: 23)])
+        add("Go", [
+            item("Next Waiting Here", #selector(nextHere), "u", [.command, .shift]), item("Next Waiting in Another Space", #selector(nextElsewhere), "u", [.command, .option]), .separator(),
+            item("Next Tab", #selector(next as () -> Void), "]", [.command, .shift]), item("Previous Tab", #selector(previous), "[", [.command, .shift]), .separator(),
+            item("Part to the Left", #selector(paneLeft), left, [.command, .option]), item("Part to the Right", #selector(paneRight), right, [.command, .option]),
+            item("Part Above", #selector(paneUp), up, [.command, .option]), item("Part Below", #selector(paneDown), down, [.command, .option]), .separator(),
+            item("Show or Hide Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]), .separator(),
+        ] + (1...9).map { item("Tab \($0)", #selector(goto(_:)), String($0), tag: $0 - 1) })
+        NSApp.mainMenu = main
+    }
+}
+
+let controller = Controller()
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+app.delegate = controller
+app.run()
