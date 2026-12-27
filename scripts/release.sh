@@ -30,5 +30,6 @@ spctl --assess --type execute "$OUT/gmux.app"
 # Again, now with the ticket in it.
 rm "$OUT/gmux.zip"
 ditto -c -k --keepParent "$OUT/gmux.app" "$OUT/gmux.zip"
+rm -r "$OUT/gmux.app"        # or Spotlight finds two
 [ "$1" = --dry ] && { echo "ready: $OUT"; exit; }
 gh release create "v$V" "$OUT/gmux.zip" -R $REPO --target "$(git rev-parse HEAD)" --title "gmux $V" --generate-notes
