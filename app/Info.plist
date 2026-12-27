@@ -3,9 +3,11 @@
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>gmux-app</string>
 <key>CFBundleIdentifier</key><string>cloud.souris.gmux</string>
+<key>CFBundleIconFile</key><string>gmux</string>
+<key>CFBundleIconName</key><string>gmux</string>
 <key>CFBundleName</key><string>gmux</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>0.5.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSHighResolutionCapable</key><true/>

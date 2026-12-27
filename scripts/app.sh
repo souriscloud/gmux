@@ -17,6 +17,8 @@ mv "$APP/Contents/MacOS/gmux-app.new" "$APP/Contents/MacOS/gmux-app"
 cp target/release/gmux "$APP/Contents/MacOS/gmux.new"
 mv "$APP/Contents/MacOS/gmux.new" "$APP/Contents/MacOS/gmux"
 cp app/Info.plist "$APP/Contents/Info.plist"
+xcrun actool app/gmux.icon --compile "$APP/Contents/Resources" --app-icon gmux --platform macosx --target-device mac \
+  --minimum-deployment-target 26.0 --output-partial-info-plist /dev/null --errors --warnings >/dev/null
 rsync -a --delete .deps/kit/share/ghostty .deps/kit/share/terminfo "$APP/Contents/Resources/"
 cp .deps/ghostty/LICENSE "$APP/Contents/Resources/ghostty-LICENSE.txt"
 codesign --force --sign - "$APP/Contents/MacOS/gmux"

@@ -10,14 +10,18 @@ final class MenuBar: NSObject, NSMenuDelegate {
     init(_ c: Controller) {
         controller = c
         super.init()
-        item.button?.image = NSImage(systemSymbolName: "rectangle.stack", accessibilityDescription: "gmux")
-        item.button?.imagePosition = .imageLeading
+        item.button?.image = Mark.image()
         let m = NSMenu()
         m.delegate = self
         item.menu = m
     }
 
-    func update(waiting: Int) { item.button?.title = waiting > 0 ? " \(waiting)" : "" }
+    private var shown = 0
+    func update(waiting: Int) {
+        guard waiting != shown else { return }
+        shown = waiting
+        item.button?.image = Mark.image(waiting: waiting)
+    }
 
     func menuNeedsUpdate(_ m: NSMenu) { fill(m) }
 
