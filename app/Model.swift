@@ -15,7 +15,7 @@ struct Layout: Decodable, Equatable {
     var lines: Int { history ?? 50_000 }
 
     init(spaces: [Space] = []) { self.spaces = spaces }
-    func on(_ option: String) -> Bool { options[option] ?? (option != "carry_on") }
+    func on(_ option: String) -> Bool { options[option] ?? !["carry_on", "agents_answer"].contains(option) }
     /// Whether its tab, group or space is muted: "", "done" or "all".
     func mute(_ session: Int) -> String {
         guard let t = tab(with: session) else { return "" }

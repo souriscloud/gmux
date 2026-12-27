@@ -97,6 +97,38 @@ picture is given out once, so one that brings the service down does so once.
 The first note travels with the request to start the program, so there is no moment
 in which the keeper holds a program without knowing whose it is.
 
+## By program (`control.rs`, `Control.swift`)
+
+`gmux` in a session's PATH, last, so it hides nothing. Sessions and their order go
+through the service; the window has a socket of its own, `gmux.app.sock`, with the
+same frames, that works while the app runs. `gmux app run` walks the pages of ⌘K by
+title, so a new command there can be used by program without more work. It is done on
+the main run loop, not the main queue, which stands still while a dialog is open.
+
+Keys are made by Ghostty's own encoder with the modes of that terminal, so they are
+what the window would send. `wait` and `events` sit on the same list as the app
+(`Watch`) and cost nothing while nothing happens; only waiting for a text looks again
+and again.
+
+**Who asks.** For typing the service looks up the process at the other end of the
+socket and its parents. If one of them is a session's program, approvals, questions
+and passwords are refused whatever is said (`may_type`), as is switching on the option
+that allows it, here and through ⌘K, and typing through `gmux attach`. It guards
+against an agent that is too eager. One that wants to get around it can, as it runs as
+the same user.
+
+## What terminal this is (`identify` in `service.rs`, `ssh.rs`, `shell/`)
+
+Sessions are `TERM=xterm-256color`, because TERM travels (ssh, sudo, containers) and its
+meaning does not. TERMINFO leads to our own entry by that name with everything Ghostty
+can do, made in `app.sh`. For ssh there is more: `shell/` defines an `ssh` function that
+calls `gmux ssh`. fish finds it through XDG_DATA_DIRS and zsh through ZDOTDIR, both put
+back at once; bash gets an exported function. The first time `gmux ssh` logs in with a
+connection to share, installs `xterm-ghostty` over it and opens the session on it; what
+came of it is in `ssh.json`, together with a hash of the host key, so that a new machine
+by an old name is asked again. After that it only sets TERM and becomes `ssh`.
+Everything without a terminal goes straight to ssh.
+
 ## State of a session
 
 From the best source there is: OSC 7501 from the program itself; else OSC 9;4

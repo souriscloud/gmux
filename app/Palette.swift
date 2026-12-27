@@ -75,8 +75,11 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
         override var canBecomeKey: Bool { true }
     }
 
-    private let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 432), styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: true)
-    private let field = NSTextField(), table = NSTableView(), scroll = NSScrollView(), hint = NSTextField(labelWithString: ""), row = NSStackView()
+    private let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 452), styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: true)
+    private let field = NSTextField(), table = NSTableView(), scroll = NSScrollView(), hint = KeyCaps(), row = NSStackView(), light = About.Light()
+    /// Of the space in use.
+    var tone: () -> NSColor = { Help.lilac }
+    private var tint: NSColor { tone() }
     private var chips: [NSButton] = []
     private var pages: [Page] = []
     private(set) var shown: [Entry] = []
@@ -94,8 +97,8 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
         icon.symbolConfiguration = .init(pointSize: 18, weight: .medium)
-        icon.contentTintColor = .secondaryLabelColor
-        field.font = .systemFont(ofSize: 22, weight: .regular)
+        icon.contentTintColor = Help.lilac
+        field.font = Help.rounded(22, .medium)
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -104,9 +107,10 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
 
         table.addTableColumn(NSTableColumn(identifier: .init("f")))
         table.headerView = nil
-        table.style = .inset
+        table.style = .fullWidth
         table.backgroundColor = .clear
-        table.rowHeight = 38
+        table.rowHeight = 40
+        table.intercellSpacing = .zero
         table.dataSource = self
         table.delegate = self
         table.refusesFirstResponder = true
@@ -116,11 +120,16 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
-        row.spacing = 4
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .tertiaryLabelColor
-
-        let body = NSView()
+        row.spacing = 5
+        // Between what is written, what is found and what the keys do.
+        let rules = [NSView(), NSView()], body = NSView()
+        for r in rules {
+            r.wantsLayer = true
+            r.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+            r.translatesAutoresizingMaskIntoConstraints = false
+            body.addSubview(r)
+            NSLayoutConstraint.activate([r.heightAnchor.constraint(equalToConstant: 1), r.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 18), r.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -18)])
+        }
         for v in [icon, field, scroll, row, hint] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             body.addSubview(v)
@@ -129,25 +138,31 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
             icon.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20), icon.centerYAnchor.constraint(equalTo: field.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 22),
             field.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10), field.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
-            field.topAnchor.constraint(equalTo: body.topAnchor, constant: 16),
-            scroll.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 12), scroll.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 4),
-            scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -4), scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -44),
+            field.topAnchor.constraint(equalTo: body.topAnchor, constant: 18),
+            rules[0].topAnchor.constraint(equalTo: field.bottomAnchor, constant: 13), rules[1].bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -47),
+            scroll.topAnchor.constraint(equalTo: rules[0].bottomAnchor, constant: 6), scroll.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 4),
+            scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -4), scroll.bottomAnchor.constraint(equalTo: rules[1].topAnchor, constant: -5),
             row.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 16), row.centerYAnchor.constraint(equalTo: body.bottomAnchor, constant: -24),
             hint.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20), hint.centerYAnchor.constraint(equalTo: row.centerYAnchor),
         ])
-        let glass = NSGlassEffectView(frame: NSRect(x: 0, y: 0, width: 640, height: 432))
-        glass.cornerRadius = 22
-        glass.contentView = body
-        panel.contentView = glass
+        panel.contentView = Glass.view(body, NSSize(width: 640, height: 452), radius: 26, light: light)
+        panel.setContentSize(NSSize(width: 640, height: 452))
     }
 
     func open(_ p: Page, over window: NSWindow?) {
         pages = [p]
         let area = window.flatMap { $0.isVisible ? $0.frame : nil } ?? NSScreen.main?.visibleFrame ?? .zero
-        panel.setFrameOrigin(NSPoint(x: area.midX - 320, y: area.minY + area.height * 0.58 - 216))
+        panel.setFrameOrigin(NSPoint(x: area.midX - 320, y: area.minY + area.height * 0.58 - 226))
+        let new = !panel.isVisible
+        light.tone(tint)
+        table.enumerateAvailableRowViews { [self] v, _ in
+            (v as? GlassRow)?.tint = tint
+            v.needsDisplay = true
+        }
         load()
         if Controller.test == nil { panel.makeKeyAndOrderFront(nil) } else { panel.orderFront(nil) }
         load()
+        if new { Glass.pop(panel.contentView) }
     }
 
     /// Shows the last page from its start.
@@ -156,7 +171,7 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
         field.placeholderString = p.placeholder
         field.setAccessibilityLabel(p.placeholder)
         field.stringValue = p.text
-        hint.stringValue = p.hint + (pages.count > 1 ? "   esc back" : "")
+        hint.set(p.hint + (pages.count > 1 ? "   esc back" : ""), words: true)
         row.isHidden = p.chips.isEmpty
         if !p.chips.isEmpty, p.chips != chips.map(\.title) {
             chips.forEach { $0.removeFromSuperview() }
@@ -166,7 +181,6 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
                 b.refusesFirstResponder = true
                 b.isBordered = false
                 b.wantsLayer = true
-                b.layer?.cornerRadius = 7
                 b.widthAnchor.constraint(equalToConstant: b.intrinsicContentSize.width + 18).isActive = true
                 b.heightAnchor.constraint(equalToConstant: 24).isActive = true
                 row.addArrangedSubview(b)
@@ -216,10 +230,7 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
 
     private func mark() {
         for b in chips {
-            let on = b.tag == pages.last?.chip
-            b.layer?.backgroundColor = (on ? NSColor.controlAccentColor : .clear).cgColor
-            b.contentTintColor = on ? .white : .secondaryLabelColor
-            b.setAccessibilityValue(on ? "selected" : "")
+            Glass.chip(b, on: b.tag == pages.last?.chip, tint)
         }
     }
 
@@ -303,6 +314,13 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
     func numberOfRows(in _: NSTableView) -> Int { max(shown.count, 8) }
     func tableView(_: NSTableView, shouldSelectRow r: Int) -> Bool { shown.indices.contains(r) }
 
+    func tableView(_ t: NSTableView, rowViewForRow _: Int) -> NSTableRowView? {
+        let r = t.makeView(withIdentifier: .init("r"), owner: nil) as? GlassRow ?? GlassRow()
+        r.identifier = .init("r")
+        r.tint = tint
+        return r
+    }
+
     func tableView(_ t: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         let cell = t.makeView(withIdentifier: .init("f"), owner: nil) as? EntryRow ?? EntryRow()
         fill(cell, row)
@@ -315,33 +333,36 @@ final class Palette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTab
         let e = shown[row]
         cell.icon.image = e.icon
         cell.name.stringValue = e.title
-        cell.detail.stringValue = e.keys.isEmpty ? e.detail : e.detail.isEmpty ? e.keys : e.detail + "   " + e.keys
+        cell.detail.stringValue = e.detail
+        cell.keys.set(e.keys)
     }
 }
 
 private final class EntryRow: NSTableCellView {
-    let icon = NSImageView(), name = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: "")
+    let icon = NSImageView(), name = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: ""), keys = KeyCaps()
 
     init() {
         super.init(frame: .zero)
         identifier = .init("f")
-        icon.contentTintColor = .secondaryLabelColor
+        icon.contentTintColor = Help.lilac
         name.font = .systemFont(ofSize: 14, weight: .medium)
+        name.textColor = .white
         name.lineBreakMode = .byTruncatingTail
         detail.font = .systemFont(ofSize: 12)
-        detail.textColor = .secondaryLabelColor
+        detail.textColor = Glass.soft
         detail.lineBreakMode = .byTruncatingHead
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         name.setContentCompressionResistancePriority(.init(400), for: .horizontal)
-        for v in [icon, name, detail] as [NSView] {
+        for v in [icon, name, detail, keys] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
             v.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6), icon.widthAnchor.constraint(equalToConstant: 20),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18), icon.widthAnchor.constraint(equalToConstant: 20),
             name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            detail.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 16), detail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            detail.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 16), detail.trailingAnchor.constraint(equalTo: keys.leadingAnchor, constant: -8),
+            keys.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
         ])
     }
 

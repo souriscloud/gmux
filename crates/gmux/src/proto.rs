@@ -62,6 +62,13 @@ pub enum Request {
     /// Refused while the program waits for an answer, unless `force`: the
     /// text would answer something its writer has not seen.
     Send { session: String, text: String, enter: bool, #[serde(default)] force: bool },
+    /// Keys by name, such as `ctrl+c` or `up`, one after the other, as the
+    /// program wants them right now. Refused as `Send` is.
+    Keys { session: String, keys: Vec<String>, #[serde(default)] force: bool },
+    /// What is to be seen of it now, with cursor and size.
+    Screen { session: String, #[serde(default)] ansi: bool },
+    /// Only while no window decides about its size.
+    Resize { session: String, size: Size },
     Meter { session: String, meter: Meter },
     Text { session: String },
     /// Asks the programs to end, and after a moment makes them.
@@ -156,6 +163,8 @@ pub struct Reply {
     pub sessions: Option<Vec<Info>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found: Option<Vec<(u32, String)>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
 }
 
 pub fn write_frame(w: &mut impl Write, kind: u8, body: &[u8]) -> io::Result<()> {

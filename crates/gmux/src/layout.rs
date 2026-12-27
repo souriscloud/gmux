@@ -124,6 +124,29 @@ pub enum Edit {
     Even { id: u32 },
 }
 
+/// Every feature that can be switched; all of them matter to the app as well.
+pub const OPTIONS: [(&str, &str); 19] = [
+    ("resume", "reopen sessions after a restart"),
+    ("carry_on", "continue interrupted work by itself"),
+    ("fresh", "update Claude in the background"),
+    ("agents_answer", "agents may answer approvals, questions and passwords"),
+    ("ssh", "ssh installs Ghostty's terminfo on other machines"),
+    ("notify", "notifications"),
+    ("git", "branch and changed files"),
+    ("update", "gmux updates by itself"),
+    ("finished", "finished work calls for the person"),
+    ("elsewhere", "banner for other spaces"),
+    ("animation", "animations"),
+    ("context", "context gauge"),
+    ("limits", "usage limits"),
+    ("claude_meter", "read Claude's numbers"),
+    ("dock", "count on the Dock icon"),
+    ("menubar", "count in the menu bar"),
+    ("swipe", "swipe between spaces"),
+    ("wash", "space colour in the sidebar"),
+    ("confirm", "ask before ending a program"),
+];
+
 const PANES: usize = 12;
 
 impl Node {
@@ -363,8 +386,8 @@ impl Layout {
     }
 
     pub fn on(&self, option: &str) -> bool {
-        // Going on by itself costs money and can do things, so only when asked to.
-        self.options.get(option).copied().unwrap_or(option != "carry_on")
+        // These cost money or decide something for the person, so only when asked to.
+        self.options.get(option).copied().unwrap_or(!["carry_on", "agents_answer"].contains(&option))
     }
 
     /// Whether a session's state may call for someone, by the strictest of

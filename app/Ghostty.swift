@@ -77,6 +77,7 @@ final class Ghostty {
                 return ghostty_surface_deny_clipboard_request(surface, state)
             }
             let ask = NSAlert()
+            ask.window.identifier = Controller.personal
             ask.messageText = "Paste this text?"
             ask.informativeText = "It could run commands:\n\n" + s.prefix(500)
             ask.addButton(withTitle: "Paste")

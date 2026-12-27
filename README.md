@@ -64,6 +64,42 @@ goes on by itself only if you switch that on. A missing folder, conversation or
 program is said and nothing else is touched; a damaged file of ours is put aside
 as `*.damaged-*` and the last good one is used.
 
+## For agents and scripts
+
+`gmux` is there in every session, and `gmux help agent` explains it to an agent:
+what is in each session and on its screen (`ls`, `screen`, `text`, `events`), work in
+them (`new`, `send`, `key`, `wait`, `resize`, `kill`), spaces, groups and splits
+(`edit`), features (`option`), and the window with all of ⌘K (`app`). So "start
+three Claudes for these issues, side by side, and tell me when they are done" is
+something you can ask of the one you talk to.
+
+What waits for an approval, an answer or a password waits for you: from inside a
+session `gmux` refuses to answer it. *Settings… → Agents may answer for you* allows
+it. That keeps agents honest; it is no wall against a program that means harm, which
+could do as much without gmux.
+
+So that agents know of it by themselves, *Help → Agents Use gmux* (or `gmux skill
+install`) puts a small skill where Claude, Codex, Antigravity and Cursor look for them;
+`gmux skill remove` takes it away.
+
+To have it as a tool rather than a command, in any agent that takes MCP servers:
+
+```sh
+claude mcp add -s user gmux -- /Applications/gmux.app/Contents/MacOS/gmux mcp
+codex mcp add gmux -- /Applications/gmux.app/Contents/MacOS/gmux mcp
+```
+
+## SSH
+
+`ssh` in a session installs Ghostty's terminfo on the other machine the first time, in
+`~/.terminfo` and over the same login, and is plain ssh from then on. Where that does
+not work, the session is `xterm-256color`. An `ssh` function, alias or `SetEnv TERM` of
+your own stays. For `sudo` on a server, once over there:
+`infocmp -x xterm-ghostty | sudo tic -x -o /etc/terminfo -`. *Settings… → Terminfo over
+SSH* switches it off, `gmux ssh --forget` asks all machines anew.
+
+## Updates
+
 The app looks for a newer release every six hours, takes only one signed by the
 same developer, and swaps itself for it: at once while its window is closed,
 otherwise when you say so. *About gmux* shows each step and what is new. Sessions

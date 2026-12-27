@@ -5,7 +5,8 @@ import UserNotifications
 /// The real terminal of a session that waits, over whatever is on the screen.
 /// Its question is answered with its own keys, so nothing has to be guessed.
 final class Peek: NSPanel, NSWindowDelegate {
-    private let state = StateView(), what = NSTextField(labelWithString: ""), hint = NSTextField(labelWithString: "⌘⏎ go there   ⌘W close")
+    private let state = StateView(), what = NSTextField(labelWithString: ""), hint = KeyCaps(), light = About.Light()
+    var tint: () -> NSColor = { Help.lilac }
     private let body = NSView()
     private var term: TerminalView?
     private var asked = false, leaving = false
@@ -23,28 +24,36 @@ final class Peek: NSPanel, NSWindowDelegate {
         appearance = NSAppearance(named: .darkAqua)
         minSize = NSSize(width: 480, height: 260)
         delegate = self
-        let glass = NSVisualEffectView(), fill = NSView()
-        glass.material = .hudWindow
-        glass.state = .active
-        contentView = glass
-        fill.wantsLayer = true
+        isOpaque = false
+        backgroundColor = .clear
+        let glass = NSView(), fill = NSView()
+        contentView = Glass.view(glass, NSSize(width: 820, height: 480), radius: 26, light: light)
+        // The terminal lies in the glass like a picture in its frame.
+        for v in [fill, body] {
+            v.wantsLayer = true
+            v.layer?.cornerRadius = 17
+            v.layer?.cornerCurve = .continuous
+            v.layer?.masksToBounds = true
+        }
+        fill.layer?.borderWidth = 1
+        fill.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
         fill.layer?.backgroundColor = Ghostty.shared.background.cgColor
-        what.font = .systemFont(ofSize: 12, weight: .semibold)
+        what.font = Help.rounded(13, .bold)
+        what.textColor = .white
         what.lineBreakMode = .byTruncatingTail
         what.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
+        hint.set("⌘⏎ go there ⌘W close", words: true)
         for v in [fill, body, state, what, hint] {
             v.translatesAutoresizingMaskIntoConstraints = false
             glass.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            state.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 84), state.centerYAnchor.constraint(equalTo: glass.topAnchor, constant: 16),
+            state.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 84), state.centerYAnchor.constraint(equalTo: glass.topAnchor, constant: 20),
             state.widthAnchor.constraint(equalToConstant: 16), state.heightAnchor.constraint(equalToConstant: 16),
             what.leadingAnchor.constraint(equalTo: state.trailingAnchor, constant: 8), what.centerYAnchor.constraint(equalTo: state.centerYAnchor),
-            hint.leadingAnchor.constraint(greaterThanOrEqualTo: what.trailingAnchor, constant: 12), hint.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -14), hint.centerYAnchor.constraint(equalTo: state.centerYAnchor),
-            body.topAnchor.constraint(equalTo: glass.topAnchor, constant: 32), body.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
-            body.leadingAnchor.constraint(equalTo: glass.leadingAnchor), body.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+            hint.leadingAnchor.constraint(greaterThanOrEqualTo: what.trailingAnchor, constant: 12), hint.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -16), hint.centerYAnchor.constraint(equalTo: state.centerYAnchor),
+            body.topAnchor.constraint(equalTo: glass.topAnchor, constant: 40), body.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -9),
+            body.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 9), body.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -9),
             fill.topAnchor.constraint(equalTo: body.topAnchor), fill.bottomAnchor.constraint(equalTo: body.bottomAnchor), fill.leadingAnchor.constraint(equalTo: body.leadingAnchor), fill.trailingAnchor.constraint(equalTo: body.trailingAnchor),
         ])
         center()
@@ -54,6 +63,8 @@ final class Peek: NSPanel, NSWindowDelegate {
     override var canBecomeKey: Bool { true }
 
     func show(_ s: Session, _ look: StateView.Look) {
+        let new = !isVisible
+        light.tone(tint())
         drop()
         contentView?.layoutSubtreeIfNeeded()
         let t = TerminalView(session: s.id, scale: backingScaleFactor, size: body.bounds.size)
@@ -67,6 +78,7 @@ final class Peek: NSPanel, NSWindowDelegate {
         update(s, look)
         if Controller.test == nil { makeKeyAndOrderFront(nil) } else { orderBack(nil) }
         makeFirstResponder(t)
+        if new { Glass.pop(contentView) }
         t.setVisible(true)
         t.windowFocus(isKeyWindow)
     }
@@ -185,17 +197,18 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
 
     init() {
         super.init(frame: .zero)
-        let glass = NSVisualEffectView()
-        glass.material = .menu
-        glass.state = .active
-        glass.wantsLayer = true
-        glass.layer?.cornerRadius = 10
-        glass.layer?.masksToBounds = true
+        let glass = NSGlassEffectView()
+        glass.cornerRadius = 17
+        glass.tintColor = NSColor(srgbRed: 0.08, green: 0.06, blue: 0.18, alpha: 0.72)
         field.placeholderString = "Find"
         field.delegate = self
         field.focusRingType = .none
+        // The glass is its box.
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.textColor = .white
         count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        count.textColor = .secondaryLabelColor
+        count.textColor = Glass.soft
         count.alignment = .right
         for v in [glass, field, count] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -214,6 +227,7 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     func open(_ t: TerminalView, _ text: String? = nil) {
         if term !== t { term?.act("end_search") }
         term = t
+        if isHidden { Glass.pop(self) }
         isHidden = false
         if let text { field.stringValue = text }
         window?.makeFirstResponder(field)
@@ -264,7 +278,10 @@ final class Notice: NSView {
         (self.onClick, self.onClose) = (onClick, onClose)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 9
+        layer?.cornerRadius = 14
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        layer?.borderColor = color.withAlphaComponent(0.5).cgColor
         layer?.backgroundColor = color.withAlphaComponent(0.25).cgColor
         text.font = .systemFont(ofSize: 11)
         text.maximumNumberOfLines = 9

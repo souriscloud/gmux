@@ -3,6 +3,17 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.9.0
+
+- **Agents can run all of gmux.** Start, read, type into, wait for and arrange sessions, press any key, and use everything in ⌘K. Tell one to look at `gmux help agent`.
+- **Everything that pops up is glass.** ⌘K, naming, the small window for answers and the search share one look, in the colour of your space, with shortcuts as key caps.
+- **What waits for you stays yours.** Agents cannot answer approvals, questions or passwords in other sessions, unless you switch that on in the settings.
+- **Agents that know it by themselves.** Help, *Agents Use gmux*, has a button that teaches Claude, Codex, Antigravity and Cursor what gmux is. `gmux mcp` offers the same as an MCP server.
+- **SSH just works.** Connecting to a machine for the first time installs Ghostty's terminfo there, from fish, zsh and bash. Where that is not possible it is plain `xterm-256color`. No more "unknown terminal type".
+- **Help.** A window of its own (⌘?) with everything gmux can do.
+- **Keyboard shortcuts as a keyboard.** ⌘/ shows what every key does while you hold ⌘, ⇧, ⌥ or ⌃, all of them as a list, and lets you practise them.
+- **Asks before more things end.** A program you started directly, without a shell, now counts as running.
+
 ## 0.8.3
 
 - **A new About window.** Glass, light, and everything about updates in one place.

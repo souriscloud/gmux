@@ -40,6 +40,7 @@ tests/careful.py [names]         # what went wrong once: lost keys, sessions, cr
 tests/keep.py [names]            # programs outlive a crash and an update of the service
 tests/quit.sh gmux.app          # quitting completely leaves nothing, and all comes back
 tests/install.sh gmux.app       # the disk image: installs, updates, ejects itself
+tests/control.py [gmux.app]     # everything by program; approvals stay with the person
 tests/walk.sh gmux.app          # the app walks through its features by itself
 ```
 
@@ -71,6 +72,12 @@ another service to take over.
 | `…/agents.rs`, `fresh.rs`, `meter.rs` | what is known about Claude, Codex, Cursor, Antigravity |
 | `…/status.rs` | working, finished, blocked: where it comes from |
 | `…/layout.rs` | spaces, groups, tabs, splits, options; on disk |
+| `…/control.rs` | for agents and scripts: guide, waiting, events, options, MCP |
+| `…/ssh.rs`, `shell/` | ssh that installs the terminfo |
+| `…/skill.rs` | what agents get to know of gmux by themselves |
+| `app/Glass.swift` | the look of everything that pops up; `GMUX_TEST=pop` and `help` for pictures |
+| `app/Help.swift`, `HelpPages.swift` | help and the shortcuts, which are read from the menus |
+| `app/Control.swift` | `gmux app …`: the window and ⌘K without a person |
 | `…/client.rs`, `proto.rs`, `main.rs` | connector, frames, command line |
 | `app/main.swift` | `Controller`: window, menus, selection |
 | `app/Stage.swift`, `TerminalView.swift`, `Ghostty.swift` | splits, one terminal, the engine |
@@ -84,7 +91,8 @@ another service to take over.
 | `app/SelfTest.swift` | `GMUX_TEST` modes |
 
 Logic belongs in Rust; the app shows and asks. Whatever can be done with the
-mouse can be done in ⌘K, and features can be switched off there (`Commands.swift`).
+mouse can be done in ⌘K, and so by `gmux app run`; what is new in the command line
+goes into the guide in `control.rs`, and what a person should know into `HelpPages.swift`; and features can be switched off there (`Commands.swift`).
 
 Style: short names, few helpers, comments only for the reason. Texts for people
 are plain and short. Views are made once and changed, not made anew: AppKit keeps

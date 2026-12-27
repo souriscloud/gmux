@@ -364,7 +364,7 @@ final class About: NSObject, NSWindowDelegate {
     }
 
     /// The colours of the icon, drifting slowly behind the glass's content.
-    private final class Light: NSView {
+    final class Light: NSView {
         private var spots: [CAGradientLayer] = []
         private let all: [(NSColor, CGPoint, CGFloat)] = [
             (NSColor(srgbRed: 0.42, green: 0.36, blue: 0.98, alpha: 0.75), CGPoint(x: 0.5, y: 0.84), 1.25),
@@ -387,6 +387,10 @@ final class About: NSObject, NSWindowDelegate {
         }
         required init?(coder: NSCoder) { fatalError() }
         override func hitTest(_: NSPoint) -> NSView? { nil }
+        /// In the colour of the space in use.
+        func tone(_ c: NSColor) {
+            for (g, a) in [(spots[0], 0.55), (spots[1], 0.26)] { g.colors = [a, a * 0.35, 0].map { c.withAlphaComponent($0).cgColor } }
+        }
         override func layout() {
             super.layout()
             CATransaction.begin()

@@ -36,7 +36,7 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
 
     private unowned let c: Controller
     private let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 168), styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: true)
-    private let field = NSTextField(), kinds = NSStackView(), dots = NSStackView(), icon = NSButton(), hint = NSTextField(labelWithString: "")
+    private let field = NSTextField(), kinds = NSStackView(), dots = NSStackView(), icon = NSButton(), hint = KeyCaps(), light = About.Light()
     private var targets: [Target] = [], at = 0, written: [String] = []
     private var space: Int?
     var isVisible: Bool { panel.isVisible }
@@ -55,7 +55,7 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         panel.delegate = self
         panel.onIcon = { [weak self] in self?.pickIcon() }
         panel.onAgain = { [weak self] in self?.turn(1) }
-        field.font = .systemFont(ofSize: 24, weight: .semibold)
+        field.font = Help.rounded(24, .bold)
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -68,8 +68,6 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         icon.toolTip = "Change the icon"
         kinds.spacing = 4
         dots.spacing = 7
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
         let body = NSView()
         for v in [kinds, icon, field, dots, hint] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -82,10 +80,7 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             dots.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20), dots.topAnchor.constraint(equalTo: body.topAnchor, constant: 96), dots.heightAnchor.constraint(equalToConstant: 26),
             hint.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20), hint.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -14),
         ])
-        let glass = NSGlassEffectView(frame: NSRect(x: 0, y: 0, width: 500, height: 168))
-        glass.cornerRadius = 22
-        glass.contentView = body
-        panel.contentView = glass
+        panel.contentView = Glass.view(body, NSSize(width: 500, height: 168), radius: 26, light: light)
     }
 
     /// `item`: a tab or group, `part`: a session; without either, what is in use.
@@ -116,16 +111,17 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             b.isBordered = false
             b.refusesFirstResponder = true
             b.wantsLayer = true
-            b.layer?.cornerRadius = 7
             b.widthAnchor.constraint(equalToConstant: b.intrinsicContentSize.width + 18).isActive = true
             b.heightAnchor.constraint(equalToConstant: 24).isActive = true
             kinds.addArrangedSubview(b)
         }
         let area = c.window.isVisible ? c.window.frame : NSScreen.main?.visibleFrame ?? .zero
         panel.setFrameOrigin(NSPoint(x: area.midX - 250, y: area.minY + area.height * 0.62 - 84))
+        let new = !panel.isVisible
         show()
         if Controller.test == nil { panel.makeKeyAndOrderFront(nil) } else { panel.orderFront(nil) }
         show()
+        if new { Glass.pop(panel.contentView) }
     }
 
     private var colors: [String] { (targets[at].none ? [""] : []) + Tint.names }
@@ -142,10 +138,9 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
 
     private func paint() {
         let t = targets[at], tint = Tint.color(t.color)
+        light.tone(tint ?? c.tint)
         for case let b as NSButton in kinds.arrangedSubviews {
-            b.layer?.backgroundColor = (b.tag == at ? NSColor.white.withAlphaComponent(0.18) : .clear).cgColor
-            b.contentTintColor = b.tag == at ? .white : .secondaryLabelColor
-            b.setAccessibilityValue(b.tag == at ? "selected" : "")
+            Glass.chip(b, on: b.tag == at, tint ?? c.tint)
         }
         let symbol = t.kind == .space ? c.world.layout.space(space)?.icon ?? "circle" : t.kind == .group ? "folder.fill" : t.kind == .split ? "rectangle.split.2x1.fill" : "terminal.fill"
         icon.image = Icon.image(symbol, 26, tint ?? .secondaryLabelColor)
@@ -173,7 +168,7 @@ final class Style: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             b.isHidden = !colors.contains(n)
             b.layer?.borderWidth = n == t.color ? 2 : 0
         }
-        hint.stringValue = [targets.count > 1 ? "⇥ what to name" : nil, t.colored != nil ? "↑↓ colour" : "the colour belongs to the split", t.kind == .space ? "⌘I icon" : nil, "⏎ save", "esc undo"].compactMap { $0 }.joined(separator: "     ")
+        hint.set([targets.count > 1 ? "⇥ what to name" : nil, t.colored != nil ? "↑↓ colour" : " ·  the colour belongs to the split", t.kind == .space ? "⌘I icon" : nil, "⏎ save", "esc undo"].compactMap { $0 }.joined(separator: " "), words: true)
     }
 
     private func turn(_ by: Int) {

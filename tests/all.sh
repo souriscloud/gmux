@@ -17,7 +17,7 @@ run unit cargo test -q; run walk bash tests/walk.sh "$APP"
 for t in check restart refresh stress; do run $t python3 tests/e2e.py $t; done
 run careful python3 tests/careful.py
 wait; show unit walk check restart refresh stress careful
-run keep python3 tests/keep.py; run quit bash tests/quit.sh "$APP"; run install bash tests/install.sh "$APP"; wait; show keep quit install
+run control python3 tests/control.py "$APP"; run ssh python3 tests/ssh.py "$APP"; run keep python3 tests/keep.py; run quit bash tests/quit.sh "$APP"; run install bash tests/install.sh "$APP"; wait; show control ssh keep quit install
 export ROUNDS=${ROUNDS:-6} SECS=${SECS:-4}
 run stall python3 tests/stall.py; run soak python3 tests/soak.py
 wait; show stall soak

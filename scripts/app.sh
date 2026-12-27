@@ -23,7 +23,15 @@ plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
 xcrun actool app/gmux.icon --compile "$APP/Contents/Resources" --app-icon gmux --platform macosx --target-device mac \
   --minimum-deployment-target 26.0 --output-partial-info-plist /dev/null --errors --warnings >/dev/null
 rsync -a --delete .deps/kit/share/ghostty .deps/kit/share/terminfo "$APP/Contents/Resources/"
+# All that Ghostty can do, under the name that every other machine knows as well
+# (see identify() in service.rs).
+TI="$APP/Contents/Resources/terminfo"
+TERMINFO="$TI" /usr/bin/infocmp -x xterm-ghostty | sed 's/^xterm-ghostty|.*/xterm-256color|xterm with everything Ghostty can do,/' > "$APP/ti.src"
+/usr/bin/tic -x -o "$TI" "$APP/ti.src"
+rm "$APP/ti.src"
+[ -f "$TI/78/xterm-256color" ]
 cp CHANGELOG.md "$APP/Contents/Resources/"
+rsync -a --delete shell "$APP/Contents/Resources/"
 cp .deps/ghostty/LICENSE "$APP/Contents/Resources/ghostty-LICENSE.txt"
 # SIGN: a Developer ID for a release, nobody for a build to try.
 if [ -n "$SIGN" ]; then set -- --timestamp --options runtime --entitlements app/gmux.entitlements; else set --; fi

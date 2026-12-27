@@ -1,5 +1,6 @@
 mod agents;
 mod client;
+mod control;
 mod dirs;
 mod fresh;
 mod git;
@@ -9,6 +10,8 @@ mod meter;
 mod pipe;
 mod proto;
 mod service;
+mod skill;
+mod ssh;
 mod status;
 mod vt;
 
@@ -16,22 +19,39 @@ use proto::Request;
 use std::io::{self, Write};
 
 const HELP: &str = "\
+gmux: a terminal for long-running coding agents.
+An agent or a script? `gmux help agent` explains everything, in detail.
+
 gmux new [-n name] [-C folder] [--size COLSxROWS] [command…]
                                             start a session, print its number;
          --agent claude|codex|cursor|agy|shell   in a login shell
          --space <name>, --split <session>, --down say where
 gmux attach <session>                       show it in this terminal
 gmux ls [--json]                            list sessions
-gmux send <session> [--no-enter] [--force] <text>
+gmux get <session> [field]                  one session as JSON; `gmux self`: the one around you
+gmux send <session> [--no-enter] [--force] [--wait] <text>
                                             type into a session; refused while it waits
-                                            for an approval or an answer
-gmux text <session>                         print its screen and scrollback
+                                            for an approval or an answer; - reads stdin
+gmux key <session> [--force] <key>…         press keys: ctrl+c up enter shift+tab f5
+gmux wait <session> [--state a,b] [--text t] [--timeout secs]
+                                            until it stops working, or as said
+gmux text <session> [--last N]              print its screen and scrollback
+gmux screen <session> [--json|--ansi]       only what is on its screen now
+gmux resize <session> COLSxROWS             while no window shows it
 gmux find <text>                            lines with this text, in every session
 gmux watch                                  print the list on every change
+gmux events [--session <session>]           only what changed, a line of JSON each
 gmux kill <session>… | --all                end sessions
 gmux rename <session> <name>
-gmux spaces                                 spaces, groups, tabs and splits
+gmux spaces [--json]                        spaces, groups, tabs and splits
 gmux edit <json>                            change them, e.g. '{\"op\":\"add_space\",\"name\":\"Work\"}'
+gmux option [key [on|off]]                  features, and to switch them
+gmux app [command…]                         the window: what it shows, and everything in ⌘K
+gmux ssh …                                  ssh that brings Ghostty's terminfo along; sessions
+                                            use it by themselves (--forget: ask all hosts anew)
+gmux mcp                                    all of this as a tool for agents, over stdio
+gmux skill [install|remove|show]            lets your agents know of gmux by themselves
+gmux help agent                             how a program works gmux, in detail
 gmux dirs                                   folders to start in, recent ones first
 gmux status                                 the service: process, version, sessions, memory
 gmux refresh                                a new version of Claude for the sessions that wait;
@@ -61,7 +81,7 @@ fn login(agent: &str, place: &layout::Place) -> io::Result<Vec<String>> {
 fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{m}\n\n{HELP}"));
     let first = args.next();
-    if ["text", "ls", "find", "watch", "dirs", "spaces", "refresh", "help"].contains(&first.as_deref().unwrap_or("help")) {
+    if ["text", "screen", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help"].contains(&first.as_deref().unwrap_or("help")) {
         // `gmux text 3 | head` ends quietly, as everywhere.
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
@@ -140,17 +160,116 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
         Some("send") => {
             let session = args.next().ok_or_else(|| bad("which session?"))?;
             let mut rest: Vec<String> = args.collect();
-            let (mut enter, mut force) = (true, false);
-            while let Some(o) = rest.first().map(String::as_str).filter(|o| ["--no-enter", "--force"].contains(o)) {
-                if o == "--force" { force = true } else { enter = false }
+            let (mut enter, mut force, mut wait) = (true, false, false);
+            let mut session = session;
+            // Before the session or after it.
+            loop {
+                match session.as_str() {
+                    "--no-enter" => enter = false,
+                    "--force" => force = true,
+                    "--wait" => wait = true,
+                    _ => break,
+                }
+                session = if rest.is_empty() { return Err(bad("which session?")) } else { rest.remove(0) };
+            }
+            while let Some(o) = rest.first().map(String::as_str).filter(|o| ["--no-enter", "--force", "--wait"].contains(o)) {
+                match o {
+                    "--force" => force = true,
+                    "--wait" => wait = true,
+                    _ => enter = false,
+                }
                 rest.remove(0);
             }
-            client::ask(&Request::Send { session, text: rest.join(" "), enter, force })?;
+            let mut text = rest.join(" ");
+            if text == "-" {
+                text.clear();
+                io::Read::read_to_string(&mut io::stdin(), &mut text)?;
+                text.truncate(text.trim_end_matches('\n').len());
+            }
+            let before = if wait { Some(control::info(&session)?) } else { None };
+            client::ask(&Request::Send { session, text, enter, force })?;
+            if let Some(b) = before {
+                return control::wait_for_work(&b, None);
+            }
         }
         Some("text") => {
             let session = args.next().ok_or_else(|| bad("which session?"))?;
-            println!("{}", client::ask(&Request::Text { session })?.text.unwrap_or_default());
+            let text = client::ask(&Request::Text { session })?.text.unwrap_or_default();
+            match args.next().as_deref() {
+                Some("--last") => {
+                    let n: usize = args.next().and_then(|n| n.parse().ok()).ok_or_else(|| bad("--last needs a number"))?;
+                    let all: Vec<&str> = text.trim_end().lines().collect();
+                    println!("{}", all[all.len().saturating_sub(n)..].join("\n"));
+                }
+                Some(o) => return Err(bad(&format!("unknown option {o}"))),
+                None => println!("{text}"),
+            }
         }
+        Some("screen") => {
+            let session = args.next().ok_or_else(|| bad("which session?"))?;
+            let how = args.next();
+            let v = client::ask(&Request::Screen { session, ansi: how.as_deref() == Some("--ansi") })?.value.unwrap_or_default();
+            if how.as_deref() == Some("--json") { control::print(&v)? } else { println!("{}", v["text"].as_str().unwrap_or("")) }
+        }
+        Some("key") => {
+            let mut keys: Vec<String> = args.collect();
+            let force = keys.iter().take(2).position(|k| k == "--force").map(|i| keys.remove(i)).is_some();
+            if keys.is_empty() {
+                return Err(bad("which session?"));
+            }
+            let session = keys.remove(0);
+            if keys.is_empty() {
+                return Err(bad("which key?"));
+            }
+            client::ask(&Request::Keys { session, keys, force })?;
+        }
+        Some("wait") => {
+            let session = args.next().ok_or_else(|| bad("which session?"))?;
+            let mut u = control::Until { states: Vec::new(), text: None, limit: None };
+            while let Some(a) = args.next() {
+                let v = args.next().ok_or_else(|| bad(&format!("{a} needs something")))?;
+                match a.as_str() {
+                    "--state" => {
+                        u.states = v.split(',').map(|s| s.trim().to_lowercase()).collect();
+                        const ALL: [&str; 9] = ["idle", "working", "done", "error", "approval", "question", "auth", "blocked", "ended"];
+                        if let Some(x) = u.states.iter().find(|s| !ALL.contains(&s.as_str())) {
+                            return Err(bad(&format!("no state {x}; there are {}", ALL.join(", "))));
+                        }
+                    }
+                    "--text" => u.text = Some(v),
+                    "--timeout" => u.limit = Some(v.parse().ok().and_then(|s| std::time::Duration::try_from_secs_f64(s).ok()).ok_or_else(|| bad("--timeout needs seconds"))?),
+                    _ => return Err(bad(&format!("unknown option {a}"))),
+                }
+            }
+            return control::wait(&session, u);
+        }
+        Some(which @ ("get" | "self")) => {
+            let key = if which == "get" { args.next().ok_or_else(|| bad("which session?"))? } else { std::env::var("GMUX_SESSION").map_err(|_| io::Error::other("this does not run in a gmux session"))? };
+            let v = serde_json::to_value(control::info(&key)?)?;
+            match args.next() {
+                None => control::print(&v)?,
+                Some(f) => match v.get(&f) {
+                    Some(serde_json::Value::String(s)) => println!("{s}"),
+                    Some(x) => println!("{x}"),
+                    None => return Err(io::Error::other(format!("no field {f}; there are {}", v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default()))),
+                },
+            }
+        }
+        Some("resize") => {
+            let session = args.next().ok_or_else(|| bad("which session?"))?;
+            let v = args.next().unwrap_or_default();
+            let (cols, rows) = v.split_once('x').and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?))).ok_or_else(|| bad("resize needs COLSxROWS"))?;
+            client::ask(&Request::Resize { session, size: proto::Size { cols, rows, width: 0, height: 0 } })?;
+        }
+        Some("events") => {
+            let only = if args.next().as_deref() == Some("--session") { Some(args.next().ok_or_else(|| bad("which session?"))?) } else { None };
+            control::events(only)?;
+        }
+        Some("option") => control::option(args.next(), args.next())?,
+        Some("app") => control::app(args.collect())?,
+        Some("mcp") => control::mcp()?,
+        Some("skill") => skill::run(args.next().as_deref())?,
+        Some("ssh") => return ssh::run(args.collect()),
         Some("kill") => {
             let mut sessions: Vec<String> = args.collect();
             if sessions.is_empty() {
@@ -182,6 +301,10 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
         }
         Some("spaces") => {
             let w = client::world()?;
+            if args.next().as_deref() == Some("--json") {
+                control::print(&w.layout)?;
+                return Ok(0);
+            }
             let line = |t: &layout::Item, pad: &str| {
                 let ids = t.root.as_ref().map(|r| r.sessions()).unwrap_or_default();
                 let names = ids.iter().filter_map(|i| w.sessions.iter().find(|s| s.id == *i)).map(|s| format!("{} {}", s.id, s.name)).collect::<Vec<_>>();
@@ -248,7 +371,7 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
                 io::stdout().flush()?;
             }
         }
-        Some("help" | "--help" | "-h") | None => println!("{HELP}"),
+        Some("help" | "--help" | "-h") | None => println!("{}", if args.next().is_some_and(|a| a.starts_with("agent")) { control::GUIDE } else { HELP }),
         Some(other) => return Err(bad(&format!("unknown command {other}"))),
     }
     Ok(0)

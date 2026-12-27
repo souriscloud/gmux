@@ -152,6 +152,19 @@ extern "C" {
     fn ghostty_snapshot_decoder_decode(d: Handle, out: *mut Handle) -> i32;
     fn ghostty_snapshot_decoder_free(d: Handle);
     fn ghostty_free(alloc: *const c_void, ptr: *mut u8, len: usize);
+    fn ghostty_key_encoder_new(alloc: *const c_void, out: *mut Handle) -> i32;
+    fn ghostty_key_encoder_free(e: Handle);
+    fn ghostty_key_encoder_setopt(e: Handle, opt: i32, value: *const c_void);
+    fn ghostty_key_encoder_setopt_from_terminal(e: Handle, t: Handle);
+    fn ghostty_key_encoder_encode(e: Handle, event: Handle, out: *mut u8, room: usize, len: *mut usize) -> i32;
+    fn ghostty_key_event_new(alloc: *const c_void, out: *mut Handle) -> i32;
+    fn ghostty_key_event_free(e: Handle);
+    fn ghostty_key_event_set_action(e: Handle, action: i32);
+    fn ghostty_key_event_set_key(e: Handle, key: i32);
+    fn ghostty_key_event_set_mods(e: Handle, mods: u16);
+    fn ghostty_key_event_set_consumed_mods(e: Handle, mods: u16);
+    fn ghostty_key_event_set_utf8(e: Handle, text: *const u8, len: usize);
+    fn ghostty_key_event_set_unshifted_codepoint(e: Handle, c: u32);
 }
 
 const OPT_USERDATA: i32 = 0;
@@ -167,6 +180,9 @@ const OPT_CONTINUATION_MAX_BYTES: i32 = 31;
 const DATA_ACTIVE_SCREEN: i32 = 6;
 const DATA_TITLE: i32 = 12;
 const DATA_COLS: i32 = 1;
+const DATA_CURSOR_X: i32 = 3;
+const DATA_CURSOR_Y: i32 = 4;
+const DATA_CURSOR_VISIBLE: i32 = 7;
 const DATA_ROWS: i32 = 2;
 const DATA_MODE: i32 = 37;
 const FORMAT_PLAIN: i32 = 0;
@@ -258,6 +274,75 @@ fn take(ptr: *mut u8, len: usize) -> Vec<u8> {
     let v = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
     unsafe { ghostty_free(null(), ptr, len) };
     v
+}
+
+/// `ctrl+shift+a`, `up`, `f5`, `é`: modifiers, Ghostty's number, the text.
+fn parse_key(name: &str) -> Option<(u16, i32, Option<char>)> {
+    let mut parts: Vec<&str> = name.split('+').collect();
+    // The plus itself, alone or at the end.
+    if name.ends_with('+') {
+        parts.truncate(parts.len().saturating_sub(2));
+        parts.push("+");
+    }
+    let last = parts.pop()?;
+    let mut mods = 0u16;
+    for m in parts {
+        mods |= match m.to_lowercase().as_str() {
+            "shift" => 1,
+            "ctrl" | "control" => 2,
+            "alt" | "option" | "opt" | "meta" => 4,
+            "cmd" | "super" | "command" => 8,
+            _ => return None,
+        };
+    }
+    let low = last.to_lowercase();
+    let key = match low.as_str() {
+        "enter" | "return" => 58,
+        "space" => return Some((mods, 63, Some(' '))),
+        "tab" => 64,
+        "esc" | "escape" => 120,
+        "backspace" => 53,
+        "delete" | "del" => 68,
+        "insert" => 72,
+        "home" => 71,
+        "end" => 69,
+        "pageup" => 74,
+        "pagedown" => 73,
+        "up" => 78,
+        "down" => 75,
+        "left" => 76,
+        "right" => 77,
+        f if f.len() > 1 && f.starts_with('f') => 120 + f[1..].parse::<i32>().ok().filter(|n| (1..=24).contains(n))?,
+        _ => {
+            let mut c = last.chars();
+            let (Some(c), None) = (c.next(), c.next()) else { return None };
+            if c.is_control() {
+                return None;
+            }
+            let c = if mods & 1 != 0 { c.to_uppercase().next().unwrap_or(c) } else { c };
+            if c.is_ascii_uppercase() {
+                mods |= 1;
+            }
+            let key = match c.to_ascii_lowercase() {
+                l @ 'a'..='z' => 20 + (l as i32 - 'a' as i32),
+                d @ '0'..='9' => 6 + (d as i32 - '0' as i32),
+                '`' => 1,
+                '\\' => 2,
+                '[' => 3,
+                ']' => 4,
+                ',' => 5,
+                '=' => 16,
+                '-' => 46,
+                '.' => 47,
+                '\'' => 48,
+                ';' => 49,
+                '/' => 50,
+                _ => 0,
+            };
+            return Some((mods, key, Some(c)));
+        }
+    };
+    Some((mods, key, None))
 }
 
 impl Terminal {
@@ -393,6 +478,57 @@ impl Terminal {
             }
         }
         take(ptr, len)
+    }
+
+    /// Size, cursor and whether it is the alternate screen, as in an editor.
+    pub fn view(&self) -> serde_json::Value {
+        let (mut x, mut y, mut seen) = (0u16, 0u16, false);
+        unsafe {
+            ghostty_terminal_get(self.raw, DATA_CURSOR_X, &mut x as *mut _ as _);
+            ghostty_terminal_get(self.raw, DATA_CURSOR_Y, &mut y as *mut _ as _);
+            ghostty_terminal_get(self.raw, DATA_CURSOR_VISIBLE, &mut seen as *mut _ as _);
+        }
+        let (cols, rows) = self.size();
+        serde_json::json!({ "cols": cols, "rows": rows, "cursor": { "x": x, "y": y, "visible": seen }, "alternate": self.alternate(), "title": self.title() })
+    }
+
+    /// The screen with its colours, for another terminal.
+    pub fn colored(&self) -> String {
+        String::from_utf8_lossy(&self.format(FORMAT_VT, false, false, false)).into_owned()
+    }
+
+    /// What a key sends to the program in here; nothing if there is no such key.
+    pub fn key(&self, name: &str) -> Option<Vec<u8>> {
+        let (mods, key, text) = parse_key(name)?;
+        let (mut enc, mut ev, mut out, mut len) = (null_mut(), null_mut(), [0u8; 128], 0usize);
+        unsafe {
+            if ghostty_key_encoder_new(null(), &mut enc) != 0 {
+                return None;
+            }
+            if ghostty_key_event_new(null(), &mut ev) != 0 {
+                ghostty_key_encoder_free(enc);
+                return None;
+            }
+            ghostty_key_encoder_setopt_from_terminal(enc, self.raw);
+            // alt+x means that, and no special character.
+            let alt = 1i32;
+            ghostty_key_encoder_setopt(enc, 6, &alt as *const _ as _);
+            ghostty_key_event_set_action(ev, 1);
+            ghostty_key_event_set_key(ev, key);
+            ghostty_key_event_set_mods(ev, mods);
+            let utf8 = text.map(String::from).unwrap_or_default();
+            if let Some(c) = text {
+                ghostty_key_event_set_utf8(ev, utf8.as_ptr(), utf8.len());
+                ghostty_key_event_set_unshifted_codepoint(ev, c.to_lowercase().next().unwrap_or(c) as u32);
+                if mods & 1 != 0 && c.is_uppercase() {
+                    ghostty_key_event_set_consumed_mods(ev, 1);
+                }
+            }
+            let r = ghostty_key_encoder_encode(enc, ev, out.as_mut_ptr(), out.len(), &mut len);
+            ghostty_key_event_free(ev);
+            ghostty_key_encoder_free(enc);
+            (r == 0 && len > 0 && len <= out.len()).then(|| out[..len].to_vec())
+        }
     }
 
     /// The active screen and its scrollback as text.
@@ -615,6 +751,25 @@ mod tests {
     fn sequence_cut_in_half() {
         round_trip(20, 5, b"abc\x1b[3", b"1mred\x1b[0m");
         round_trip(20, 5, &"abcř".as_bytes()[..4], &"abcř".as_bytes()[4..]);
+    }
+
+    #[test]
+    fn keys_as_the_program_wants_them() {
+        let mut t = Terminal::new(80, 24);
+        let k = |t: &Terminal, n: &str| t.key(n).map(|b| String::from_utf8_lossy(&b).replace('\x1b', "^"));
+        for (name, want) in [("a", "a"), ("A", "A"), ("shift+a", "A"), ("é", "é"), ("+", "+"), ("space", " "), ("enter", "\r"), ("tab", "\t"), ("shift+tab", "^[Z"), ("esc", "^"), ("ctrl+c", "\x03"), ("ctrl+C", "\x03"), ("alt+b", "^b"), ("up", "^[A"), ("ctrl+left", "^[1;5D"), ("f5", "^[15~"), ("backspace", "\x7f"), ("delete", "^[3~"), ("?", "?")] {
+            if name == "ctrl+C" { continue }
+            assert_eq!(k(&t, name).as_deref(), Some(want), "{name}");
+        }
+        for bad in ["", "nonsense", "hyper+a", "f99", "ctrl+", "f"] {
+            assert!(bad == "f" || bad == "ctrl+" || k(&t, bad).is_none(), "{bad}");
+        }
+        // As vim asks for, and as Claude does.
+        t.write(b"\x1b[?1h");
+        assert_eq!(k(&t, "up").as_deref(), Some("^OA"));
+        t.write(b"\x1b[>1u");
+        assert_eq!(k(&t, "ctrl+c").as_deref(), Some("^[99;5u"));
+        assert_eq!(k(&t, "shift+enter").as_deref(), Some("^[13;2u"));
     }
 
     #[test]

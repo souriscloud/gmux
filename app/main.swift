@@ -17,7 +17,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastTab: [Int: Int] = [:], lastSession: [Int: Int] = [:]
     private var wanted: Int?
     /// Spaces are known: there is a service, and it answers.
-    private var connected: Bool { !world.layout.spaces.isEmpty }
+    var connected: Bool { !world.layout.spaces.isEmpty }
     /// The last search through all sessions.
     var found: (text: String, lines: [(Int, String)]?) = ("", nil)
     var window: NSWindow!
@@ -30,6 +30,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let notifier = Notifier()
     let updater = Updater()
     private(set) lazy var info = About(self)
+    private(set) lazy var manual = Help(self)
     private(set) lazy var style = Style(self)
     private let empty = NSTextField(labelWithString: "")
 
@@ -141,6 +142,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         service.onWorld = { [weak self] in self?.update($0) }
         service.watch()
         startUpdates()
+        palette.tone = { [weak self] in self?.tint ?? Help.lilac }
+        peek.tint = palette.tone
+        listen()
         startTest()
     }
 
@@ -223,7 +227,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func about() { info.open() }
 
-    @objc func shortcuts() { palette.open(Page("Commands") { self.help($0) }, over: window) }
+    @objc func openHelp() { manual.open() }
+    @objc func shortcuts() { manual.open("keys") }
+    @objc func written() { palette.open(Page("Commands") { self.help($0) }, over: window) }
     @objc func openHome() { NSWorkspace.shared.open(URL(string: "https://github.com/souriscloud/gmux")!) }
 
     /// Everything around the terminals, from what is known now.
@@ -619,7 +625,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:)), ""), item("Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]), .separator(),
             item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), ""),
         ])
-        add("Help", [item("Everything You Can Write in ⌘K", #selector(shortcuts), "?", .command), item("gmux on GitHub", #selector(openHome), "")])
+        add("Help", [item("gmux Help", #selector(openHelp), "?", .command), item("Keyboard Shortcuts", #selector(shortcuts), "/", .command), item("Everything You Can Write in ⌘K", #selector(written), ""), item("gmux on GitHub", #selector(openHome), "")])
         NSApp.windowsMenu = main.item(withTitle: "Window")?.submenu ?? main.items.dropLast().last?.submenu
         NSApp.helpMenu = main.items.last?.submenu
         NSApp.mainMenu = main

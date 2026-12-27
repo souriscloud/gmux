@@ -5,7 +5,7 @@ use crate::agents::{self, by_name as agent, Homes, Saved};
 use crate::fresh;
 use crate::git;
 use crate::keep::{self, open_pty};
-use crate::layout::{Layout, Place};
+use crate::layout::{Edit, Layout, Place};
 use crate::meter::{self, Limit, Meter};
 use crate::pipe::{self, Watcher, Window};
 use crate::proto::*;
@@ -1670,9 +1670,70 @@ fn spawn(command: &[String], cwd: &str, env: &BTreeMap<String, String>, id: u32,
     Ok((pty, pid))
 }
 
+/// What a command is to be called while it runs; nothing for a shell that waits
+/// for a person.
+fn runs(command: &[String]) -> String {
+    let base = |s: &str| s.rsplit('/').next().unwrap_or("").to_string();
+    let name = base(&command[0]);
+    if !["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "pwsh"].contains(&name.trim_start_matches('-')) {
+        return name;
+    }
+    if command.iter().skip(1).any(|a| a == "-c") {
+        // Our own way to go on in a shell afterwards.
+        let ours = command[0] == "/bin/sh" && command.last().is_some_and(|l| l == "-l");
+        return if ours { String::new() } else { command.last().and_then(|l| l.split(' ').next()).unwrap_or("").into() };
+    }
+    command.iter().skip(1).find(|a| !a.starts_with('-')).map(|a| base(a)).unwrap_or_default()
+}
+
+/// Which terminal this is, whoever asked for the session and from wherever. ssh,
+/// sudo and containers take TERM along, but not what it means, and hardly any
+/// machine knows `xterm-ghostty`: clear, nano, less or tmux would not work there.
+/// So it has the name that all of them know. On this Mac TERMINFO leads to a
+/// description by that name with everything Ghostty can do.
+fn identify(env: &mut BTreeMap<String, String>) {
+    let res = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.parent()?.join("Resources")));
+    let path = |d: &str| res.as_ref().map(|r| r.join(d)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned());
+    env.insert("TERM".into(), "xterm-256color".into());
+    env.insert("COLORTERM".into(), "truecolor".into());
+    env.insert("TERM_PROGRAM".into(), "ghostty".into());
+    env.insert("TERM_PROGRAM_VERSION".into(), "1.4.0".into());
+    for (k, v) in [("TERMINFO", path("terminfo")), ("GHOSTTY_RESOURCES_DIR", path("ghostty"))] {
+        if let Some(v) = v {
+            env.insert(k.into(), v);
+        }
+    }
+    // Our `ssh` for the shells (`shell/`): each has its own way to be told, and
+    // none needs a file of the person's to be changed.
+    let (Some(shell), Ok(exe)) = (path("shell"), std::env::current_exe()) else { return };
+    env.insert("GMUX_BIN".into(), exe.to_string_lossy().into_owned());
+    let ours = |v: &str| v.contains(".app/Contents/Resources/shell");
+    if env.get("XDG_DATA_DIRS").is_none_or(|v| !ours(v)) {
+        match env.get("XDG_DATA_DIRS").cloned().filter(|v| !v.is_empty()) {
+            Some(was) => env.insert("_GMUX_XDG_WAS".into(), was),
+            None => env.remove("_GMUX_XDG_WAS"),
+        };
+    }
+    let was = env.get("_GMUX_XDG_WAS").cloned().unwrap_or("/usr/local/share:/usr/share".into());
+    env.insert("XDG_DATA_DIRS".into(), format!("{shell}:{was}"));
+    env.insert("_GMUX_XDG".into(), "1".into());
+    if env.get("ZDOTDIR").is_none_or(|v| !ours(v)) {
+        match env.get("ZDOTDIR").cloned() {
+            Some(was) => env.insert("_GMUX_ZDOTDIR".into(), was),
+            None => env.remove("_GMUX_ZDOTDIR"),
+        };
+    }
+    env.insert("ZDOTDIR".into(), format!("{shell}/zsh"));
+    // As `export -f` does it, here and in the bash of macOS.
+    for k in ["BASH_FUNC_ssh%%", "__BASH_FUNC<ssh>()"] {
+        env.insert(k.into(), "() { if [ -x \"$GMUX_BIN\" ]; then \"$GMUX_BIN\" ssh \"$@\"; else command ssh \"$@\"; fi; }".into());
+    }
+}
+
 fn create(new: New) -> Result<u32, String> {
     let New { id, name, command, cwd, mut env, size, place, hold, plain, conversation, options, was, problem } = new;
     let fresh = id.is_none();
+    identify(&mut env);
     env.extend(state().layout.target(&place)?.env.clone());
     let id = id.unwrap_or_else(|| {
         let mut st = state();
@@ -1684,12 +1745,19 @@ fn create(new: New) -> Result<u32, String> {
     if std::env::var_os("GMUX_SOCKET").is_some() {
         env.insert("GMUX_SOCKET".into(), socket_path().to_string_lossy().into_owned());
     }
+    // Last, so it hides nothing: what runs in here can use `gmux`.
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(|p| p.parent()).map(|d| d.to_string_lossy().into_owned()) {
+        let path = env.entry("PATH".into()).or_insert_with(|| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+        if !path.split(':').any(|p| p == dir) {
+            *path = format!("{path}:{dir}");
+        }
+    }
     // Put together here, or nothing but the agent.
     let alone = hold || was.is_some() || command[0].rsplit('/').next() == Some("claude");
     let start = cwd.clone();
     let cwd = problem.as_ref().map_or(cwd, |(_, s)| s.cwd.clone());
     let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| folder_name(&cwd));
-    let program = if problem.is_none() && (!plain || fresh) && command.iter().skip(1).any(|a| a == "-c") && !(command[0] == "/bin/sh" && command.last().is_some_and(|l| l == "-l")) { command.last().and_then(|l| l.split(' ').next()).unwrap_or("").into() } else { String::new() };
+    let program = if problem.is_none() && (!plain || fresh) { runs(&command) } else { String::new() };
     let started = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let h = Held { name, cwd, program, env, size, started, conversation: (conversation, PathBuf::new()), plain, kept, problem, was, hold, options, alone, first: true, ..Default::default() };
     let (pty, pid) = spawn(&command, &start, &h.env, id, size, serde_json::to_string(&h).unwrap_or_default())?;
@@ -1779,9 +1847,12 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
     announce();
     // All of its history was read just now.
     pack(s.id);
+    let from = inside(&conn);
     let mut body = Vec::new();
     while let Ok(Some(kind)) = read_frame(&mut pipe::Patient(&conn), &mut body) {
         match kind {
+            // See `may_type`; reports of the terminal itself go through.
+            INPUT if from.is_some() && !body.starts_with(b"\x1b[?") && !body.starts_with(b"\x1b]") && may_type(&s, &body, true, from).is_err() => {}
             INPUT if s.over.load(Relaxed) => {
                 if body.contains(&b'\r') {
                     s.leave();
@@ -1828,7 +1899,59 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
     Ok(())
 }
 
-fn answer(req: Request) -> Result<Reply, String> {
+/// The session a program was started in, however deep.
+fn inside(conn: &UnixStream) -> Option<u32> {
+    let mut pid = crate::client::owner(conn)?;
+    let all: Vec<_> = state().sessions.values().map(|s| (s.pid.load(Relaxed), s.id)).collect();
+    for _ in 0..64 {
+        if let Some((_, id)) = all.iter().find(|(p, _)| *p == pid) {
+            return Some(*id);
+        }
+        let mut i: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&i) as i32;
+        if pid <= 1 || unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut i as *mut _ as _, size) } != size {
+            return None;
+        }
+        pid = i.pbi_ppid as i32;
+    }
+    None
+}
+
+/// Whether text or keys may go to a session now. An answer to an approval, a
+/// question or a password is the person's: `force` is for them, and for what
+/// runs in a session (`from`) only if they have allowed it. This keeps honest
+/// agents from it; it is no wall, as they run as the same user.
+fn may_type(s: &Session, b: &[u8], force: bool, from: Option<u32>) -> Result<(), String> {
+    // First a sign that it is in use, which keeps an update from starting.
+    s.wrote(b);
+    let start = Instant::now();
+    let mut waited = false;
+    while s.renewal.guard().holds {
+        waited = true;
+        if start.elapsed() > Duration::from_secs(70) {
+            return Err(format!("{} is being updated, try again in a moment", s.name.get()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if waited && s.claude().is_none() {
+        return Err(format!("Claude in {} did not come back after its update, so nothing was typed", s.name.get()));
+    }
+    let now = s.face.get().now;
+    let what = if now.state.blocked() {
+        format!("waits for an answer ({}); this", if now.message.is_empty() { now.state.name() } else { &now.message })
+    } else if s.asks_secret() {
+        "asks for a password; this".into()
+    } else {
+        return Ok(());
+    };
+    let name = s.name.get();
+    if from.is_some() && !state().layout.on("agents_answer") {
+        return Err(format!("{name} {what} is for the person to answer. They can allow it in gmux: Settings, Agents may answer for you"));
+    }
+    if force { Ok(()) } else { Err(format!("{name} {what} would be taken for it. Look first, or use --force")) }
+}
+
+fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
     Ok(match req {
         Request::New { name, command, cwd, env, size, place, hold } => {
             let new = New { id: None, name, plain: !hold, command, cwd, env, size, place, hold, conversation: String::new(), options: Vec::new(), was: None, problem: None };
@@ -1874,28 +1997,7 @@ fn answer(req: Request) -> Result<Reply, String> {
         }
         Request::Send { session, text, enter, force } => {
             let s = find(&session)?;
-            // First a sign that it is in use, which keeps an update from starting.
-            s.wrote(text.as_bytes());
-            let start = Instant::now();
-            let mut waited = false;
-            while s.renewal.guard().holds {
-                waited = true;
-                if start.elapsed() > Duration::from_secs(70) {
-                    return Err(format!("{} is being updated, try again in a moment", s.name.get()));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            if waited && s.claude().is_none() {
-                return Err(format!("Claude in {} did not come back after its update, so nothing was typed", s.name.get()));
-            }
-            let now = s.face.get().now;
-            if now.state.blocked() && !force {
-                let what = if now.message.is_empty() { now.state.name() } else { &now.message };
-                return Err(format!("{} waits for an answer ({what}); this text would be taken for one. Look first, or use --force", s.name.guard()));
-            }
-            if s.asks_secret() && !force {
-                return Err(format!("{} asks for a password; this text would be taken for it", s.name.guard()));
-            }
+            may_type(&s, text.as_bytes(), force, from)?;
             let _gate = gate();
             let until = Some(Instant::now() + Duration::from_secs(20));
             let put = |b: &[u8]| pipe::put(s.pty.as_raw_fd(), b, None, until).map_err(|e| match e.kind() {
@@ -1919,6 +2021,51 @@ fn answer(req: Request) -> Result<Reply, String> {
             }
             Reply::default()
         }
+        Request::Keys { session, keys, force } => {
+            let s = find(&session)?;
+            // All or nothing: half of a sequence can do anything.
+            if let Some(bad) = { let x = s.screen.guard(); keys.iter().find(|k| x.vt.key(k).is_none()).cloned() } {
+                return Err(format!("no key is called {bad}; such as ctrl+c, shift+tab, up, enter, f5 or a letter"));
+            }
+            for (n, k) in keys.iter().take(1000).enumerate() {
+                if n > 0 {
+                    // An escape and a letter at once would be alt and that letter.
+                    std::thread::sleep(Duration::from_millis(if keys[n - 1].to_lowercase().starts_with("esc") { 60 } else { 8 }));
+                }
+                // Looked at anew for each: the one before may have led to a question.
+                let b = s.screen.guard().vt.key(k).unwrap_or_default();
+                may_type(&s, &b, force, from)?;
+                let _gate = gate();
+                pipe::put(s.pty.as_raw_fd(), &b, None, Some(Instant::now() + Duration::from_secs(20))).map_err(|e| match e.kind() {
+                    io::ErrorKind::TimedOut => format!("{} does not read what is typed", s.name.get()),
+                    _ => e.to_string(),
+                })?;
+                if !b.starts_with(b"\x1b[") {
+                    s.change(Status::typed);
+                }
+            }
+            Reply::default()
+        }
+        Request::Screen { session, ansi } => {
+            let s = find(&session)?;
+            let x = s.screen.guard();
+            let mut v = x.vt.view();
+            v["text"] = if ansi { x.vt.colored() } else { x.vt.screen() }.into();
+            Reply { value: Some(v), ..Default::default() }
+        }
+        Request::Resize { session, size } => {
+            let s = find(&session)?;
+            if s.flags.attached.load(Relaxed) {
+                return Err(format!("a window shows {} and decides about its size", s.name.get()));
+            }
+            // Its pixels stay as they were, or pictures would come out wrong.
+            let old = *s.size.guard();
+            let (w, h) = cell(old);
+            let new = Size { width: (w as u16).saturating_mul(size.cols), height: (h as u16).saturating_mul(size.rows), ..size };
+            s.resize(&mut s.screen.guard(), new);
+            announce();
+            Reply::default()
+        }
         Request::Kill { sessions } => {
             // A name that is wrong ends nothing. A number may have gone just before.
             let gone = |s: &str| s.parse::<u32>().is_ok() && sessions.len() > 1;
@@ -1931,6 +2078,11 @@ fn answer(req: Request) -> Result<Reply, String> {
             Reply::default()
         }
         Request::Edit { edit } => {
+            if let (Edit::Option { key, on: true }, Some(_)) = (&edit, from) {
+                if key == "agents_answer" {
+                    return Err("only the person can allow that, in gmux under Settings".into());
+                }
+            }
             let (id, lines) = { let mut st = state(); (st.layout.edit(edit)?, st.layout.lines()) };
             if LINES.swap(lines, Relaxed) != lines {
                 let all: Vec<_> = state().sessions.values().cloned().collect();
@@ -1980,7 +2132,11 @@ fn serve_client(mut conn: UnixStream) -> io::Result<()> {
                 let _ = conn.shutdown(std::net::Shutdown::Both);
                 return Ok(());
             }
-            Ok(req) => answer(req),
+            Ok(req) => {
+                // Only where it matters who asks.
+                let from = if matches!(req, Request::Send { .. } | Request::Keys { .. } | Request::Edit { edit: Edit::Option { .. } }) { inside(&conn) } else { None };
+                answer(req, from)
+            }
         };
         let reply = reply.unwrap_or_else(|e| Reply { error: Some(e), ..Default::default() });
         write_frame(&mut conn, REPLY, &serde_json::to_vec(&reply)?)?;
@@ -2137,6 +2293,14 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&out), String::from_utf8_lossy(want), "cut at {cut}");
             assert_eq!(l.strip(1000, all), &all[..]);
         }
+    }
+
+    #[test]
+    fn what_a_command_is_called() {
+        for (c, want) in [("/bin/zsh -l", ""), ("bash --norc -i", ""), ("/usr/bin/npm test", "npm"), ("sleep 9", "sleep"), ("bash /x/build.sh all", "build.sh"), ("claude", "claude")] {
+            assert_eq!(super::runs(&c.split(' ').map(String::from).collect::<Vec<_>>()), want, "{c}");
+        }
+        assert_eq!(super::runs(&["sh".into(), "-c".into(), "make all; true".into()]), "make");
     }
 
     #[test]

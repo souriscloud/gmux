@@ -344,6 +344,18 @@ extension Controller {
         check("about, looking for updates", "Looking for a newer gmux…", { self.about(); self.updater.phase = .checking }, { self.info.words })
         check("up to date", "gmux is up to date", { self.updater.phase = .current }, { self.info.words })
         check("about closed", "false", { self.info.close() }, { String(self.info.isVisible) })
+        check("help", "welcome", { self.openHelp() }, { self.manual.words })
+        check("shortcuts as a keyboard", "keys keyboard", { self.manual.open("keys", .keyboard) }, { self.manual.words })
+        func press(_ code: UInt16, _ c: String, _ m: NSEvent.ModifierFlags) { if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: 0, context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code) { _ = self.manual.key(e) } }
+        check("a key says what it does", "⌘ ⏎   is free", { press(36, "\r", .command) }, { self.manual.said })
+        check("and with others", "⌥ ⌘ ⏎   Answer in a Small Window", { press(36, "\r", [.command, .option]) }, { self.manual.said })
+        check("no two shortcuts are the same", "", {}, { let a = Shortcut.all().map { $0.caps.joined() }; return Set(a.filter { k in a.filter { $0 == k }.count > 1 }).sorted().joined(separator: " ") })
+        check("shortcuts in \u{2318}K are those of the menus", "", {}, { [self] in
+            func flat(_ s: String) -> String { String(s.sorted()) }
+            let all = Set(Shortcut.all().map { flat($0.caps.joined()) })
+            return commandPage().entries("").filter { !$0.keys.isEmpty && !all.contains(flat($0.keys)) }.map(\.title).joined(separator: ", ")
+        })
+        check("help closed", "false", { self.manual.close() }, { String(self.manual.isVisible) })
         check("feature off", "false", { Service.edit("option", ["key": "context", "on": false]) }, { String(self.world.layout.on("context")) })
         check("and on", "true", { Service.edit("option", ["key": "context", "on": true]) }, { String(self.world.layout.on("context")) })
 check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self.window); self.palette.type("scrollback"); self.palette.press(); self.palette.type("10 000"); self.palette.press() }, { String(self.world.layout.lines) })
@@ -452,6 +464,28 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         }
     }
 
+    /// Everything that pops up, for screenshots.
+    func tryPop() {
+        let all: [(String, () -> Void)] = [
+            ("palette", { self.palette.open(self.commandPage(), over: self.window) }), ("typed", { self.palette.type("split") }), ("picker", { self.palette.open(self.newPage(), over: self.window) }),
+            ("settings", { self.palette.open(self.settingsPage(), over: self.window) }), ("pink", { self.palette.close(); if let s = self.current { Service.edit("set", ["id": s.id, "color": "pink"]) } }), ("again", { self.palette.open(self.commandPage(), over: self.window) }),
+            ("name", { self.palette.close(); self.style.open(); if let s = self.world.sessions.first(where: { $0.name == "orbit" }) { Service.run(["send", String(s.id), "--force", "\\033]7501;state=blocked:kind=permission:msg=QmFzaDogbnBtIHB1Ymxpc2ggLS1hY2Nlc3MgcHVibGlj\\007Bash: npm publish --access public\\n\\n  1. Yes\\n  2. No"]) } }), ("peek", { self.style.press(#selector(NSResponder.cancelOperation(_:))); self.answerNext() }), ("find", { self.peek.close(); self.find(); self.stage.find("a") }),
+        ]
+        for (i, a) in all.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6, execute: a.1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6 + 1) { print("shot", a.0, a.0 == "name" ? self.style.number : a.0 == "peek" ? self.peek.windowNumber : ["find", "pink"].contains(a.0) ? self.window.windowNumber : self.palette.window.windowNumber); fflush(stdout) }
+        }
+    }
+
+    /// Every page of the help, for screenshots.
+    func tryHelp() {
+        let all: [(String, Help.Way?)] = Help.catalog.filter { $0.id != "keys" }.map { ($0.id, nil) } + [("keys", .keyboard), ("keys", .list), ("keys", .practice)]
+        for (i, p) in all.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 2) { self.manual.open(p.0, p.1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 2 + 1) { print("shot", self.manual.words.replacingOccurrences(of: " ", with: "-"), self.manual.number); fflush(stdout) }
+        }
+    }
+
     /// One kind of use, over and over, for tests/soak-app.py: after each round
     /// what the app holds. It has to level off.
     func trySoak() {
@@ -507,7 +541,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
     }
 
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

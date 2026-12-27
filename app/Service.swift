@@ -277,7 +277,7 @@ final class Service {
     static var terminal: [String: String] {
         let resources = Bundle.main.resourcePath ?? ""
         return [
-            "TERM": "xterm-ghostty", "TERMINFO": resources + "/terminfo", "COLORTERM": "truecolor",
+            "TERM": "xterm-256color", "TERMINFO": resources + "/terminfo", "COLORTERM": "truecolor",
             "TERM_PROGRAM": "ghostty", "TERM_PROGRAM_VERSION": "1.4.0", "GHOSTTY_RESOURCES_DIR": resources + "/ghostty",
             "LANG": ProcessInfo.processInfo.environment["LANG"] ?? "en_US.UTF-8",
         ]
