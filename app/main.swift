@@ -23,7 +23,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     let stage = Stage()
     private(set) lazy var sidebar = Sidebar(self)
-    let palette = Palette(), folders = Folders()
+    let palette = Palette(), menus = Menu(), folders = Folders()
     var bar: MenuBar!
     let header = Header()
     private(set) lazy var peek = Peek()
@@ -37,6 +37,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) lazy var info = About(self)
     private(set) lazy var manual = Help(self)
     private(set) lazy var style = Style(self)
+    /// As the service sent it; `world` is that without what is locked away.
+    var raw = World()
+    /// The private tab that is open.
+    var opened: Int?
+    /// While a program asks: whether it runs in a session, and why not.
+    var inside = false, refusal: String?
     private let empty = NSTextField(labelWithString: "")
 
     var current: Space? { world.layout.space(spaceID) ?? world.layout.spaces.first }
@@ -58,6 +64,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         // ⌃1 to ⌃9 by place: on many keyboards digits need shift, and menus do not find them.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] in self?.digit($0) ?? false ? nil : $0 }
+        setUpPrivate()
         stage.elsewhere = { [weak self] in self?.outside ?? [] }
         keys.onPress = { [weak self] in $0 == .card ? self?.card.call() : self?.quick.toggle() }
         keys.start()
@@ -79,11 +86,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let bar = self?.stage.search else { return }
             if n == nil, i == nil { if self?.stage.current?.term === t { self?.stage.find() } } else if bar.term === t { bar.found(total: n, at: i) }
         }
+        notifier.tame = { [weak self] in self?.isPrivate($0.id) ?? true ? $0.veiled : $0 }
         notifier.onOpen = { [weak self] in self?.present($0) }
         notifier.onAnswer = { [weak self] in self?.answer($0) }
         notifier.start()
         stage.onEven = { [weak self] in if let t = self?.tab { Service.edit("even", ["id": t.id]) } }
-        stage.paneMenu = { [weak self] id in self.map { $0.menu($0.sessionCommands(id)) } }
+        stage.paneMenu = { [weak self] in self?.menuSession($0) }
 
         empty.alignment = .center
         empty.maximumNumberOfLines = 3
@@ -165,7 +173,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func update(_ new: World) {
         let was = world
-        world = new
+        raw = new
+        world = veiled(new)
         if connected { Ghostty.shared.keep(new.layout.lines) }
         for p in stage.panes where session(p.session) == nil { stage.drop(p) }
 
@@ -209,6 +218,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// `asked`: by the person, and not because something changed.
     private func show(_ t: Item?, _ focus: Int?, step: Int = 0, asked: Bool = true) {
+        // Looking at anything else locks it again.
+        if opened != nil, t?.id != opened {
+            opened = nil
+            world = veiled(raw)
+        }
+        if asked { moves += 1 }
         // They want it here now.
         if asked, let p = peek.session, t?.sessions.contains(p) ?? false { peek.close() }
         if asked, let q = quick.session, t?.sessions.contains(q) ?? false { quick.leave() }
@@ -224,6 +239,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refresh(step)
         sidebar.reveal()
     }
+
+    /// The same once more, locked or open by now.
+    func relook() { if tab != nil { show(tab, focused, asked: false) } else { refresh() } }
 
     private func focus(_ id: Int) {
         if let t = tab { lastSession[t.id] = id }
@@ -317,7 +335,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func index(_ space: Int) -> Int { world.layout.spaces.firstIndex { $0.id == space } ?? 0 }
 
+    /// Counts what was chosen, by the person or a program.
+    private var moves = 0
+    /// To a space that is only being made, unless something else is chosen meanwhile.
+    func make(_ space: String, _ done: @escaping (Int) -> Void = { _ in }) {
+        let was = moves
+        Service.edit("add_space", ["name": space]) { [self] id in
+            guard let id else { return }
+            if moves == was { go(id) }
+            done(id)
+        }
+    }
+
     func go(_ space: Int) {
+        moves += 1
         guard let s = world.layout.space(space) else {
             // Just made; the list with it is on its way.
             spaceID = space
@@ -400,6 +431,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func addSpace() { open(newSpace()) }
     /// The menu's shortcuts reach here from every window of the app. In one of
     /// the others they are not about the session behind it.
+    func stray() -> Bool { other(close: false) }
     private func other(close: Bool = true) -> Bool {
         guard let k = NSApp.keyWindow, k !== window, k.sheetParent !== window else { return false }
         if close { k === palette.window ? palette.close() : k.performClose(nil) } else { NSSound.beep() }
@@ -425,6 +457,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func previous() { step(-1) }
     @objc func nextSpace() { stepSpace(1) }
     @objc func previousSpace() { stepSpace(-1) }
+    /// Those that are muted too: the person asks.
+    func asking() -> Session? { blocked().first ?? world.sessions.first { $0.doing.blocked && !isSeen($0.id) && !outside.contains($0.id) } }
     @objc func nextHere() { if let s = waiting(here: true).first { select(session: s.id) } else { NSSound.beep() } }
     @objc func nextElsewhere() { if let s = waiting(here: false).first { select(session: s.id) } else { NSSound.beep() } }
     @objc func answerNext() { if let s = blocked().first { answer(s.id) } else { NSSound.beep() } }
@@ -449,6 +483,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// What it asks, on a card; or its terminal, if a card cannot say it.
     func answer(_ id: Int) {
         if stage.focused == id, window.isKeyWindow, !hidden { return }
+        // Not over other apps, whoever looks at them.
+        if isPrivate(id) { return present(id) }
         if world.layout.on("cards"), session(id)?.doing.blocked ?? false { card.open(id) } else { look(into: id) }
     }
 
@@ -461,6 +497,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Its terminal in a small window of its own, which goes when it is answered.
     func look(into id: Int) {
         guard let s = session(id) else { return }
+        if isPrivate(id) { return present(id) }
         if quick.session == id { quick.leave() }
         // A session shows in one place at a time.
         if let p = stage.pane(id) {
@@ -551,6 +588,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// The window goes, the menu bar item and the sessions stay.
     func windowWillClose(_: Notification) {
+        lock()
         stage.clear()
         NSApp.setActivationPolicy(.accessory)
         // Nobody looks now. Not at once: some open it again right away.
@@ -565,6 +603,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The programs, the service and its keeper, and the app: nothing stays.
     /// What was open is noted, so it comes back when gmux is opened again.
     @objc func quitCompletely() {
+        guard may(world.sessions.map(\.id)) else { return }
         let go = { [self] in
             let shown = window.isVisible
             window.orderOut(nil)
@@ -584,6 +623,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             + (!back ? "They do not come back, as reopening sessions is switched off." : "When you open gmux again, agents go on in their conversations and shells in their folders."
                 + (lost.isEmpty ? "" : " Not started again: " + lost.prefix(12).map(\.name).joined(separator: ", ") + (lost.count > 12 ? " and more" : "") + "."))
         a.addButton(withTitle: "Quit").hasDestructiveAction = true
+        a.window.identifier = Controller.ending
         a.addButton(withTitle: "Cancel")
         if window.isVisible, !window.isMiniaturized { return a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { go() } } }
         NSApp.activate()
@@ -600,7 +640,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             seen()
             refresh()
             if let p = peek.session, tab?.sessions.contains(p) ?? false { peek.close() }
-        }
+            stage.veil.listen()
+        } else { stage.veil.stop() }
     }
     func windowDidChangeOcclusionState(_: Notification) {
         stage.visible.forEach { $0.term.setVisible(stage.onScreen) }
@@ -608,6 +649,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     // What happened while it was out of sight.
     func windowDidDeminiaturize(_: Notification) { update(world) }
+    func applicationDidResignActive(_: Notification) { menus.close() }
     func applicationDidUnhide(_: Notification) { update(world) }
     func windowDidChangeScreen(_: Notification) { stage.panes.forEach { $0.term.moved() } }
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
@@ -640,6 +682,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ])
         add("Session", [
             item("New Session…", #selector(newSession), "t"), item("Split Right", #selector(splitRight), "d"), item("Split Down", #selector(splitDown), "d", [.command, .shift]), .separator(),
+            item("Make Private, Lock or Unlock", #selector(lockTab), "l"), .separator(),
             item("End Session", #selector(endSession), "w"), item("End Whole Split", #selector(endTab), "w", [.command, .shift]),
             item("End All in This Space…", #selector(endSpace), ""), item("End All Sessions…", #selector(endAll), "w", [.command, .option]),
         ])
@@ -647,11 +690,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                      item("Find…", #selector(find), "f"), item("Find Next", #selector(findNext), "g"), item("Find Previous", #selector(findPrevious), "g", [.command, .shift]), .separator(),
                      item("Name and Colour…", #selector(nameIt), "r"), item("Name and Colour of the Space…", #selector(nameSpace), "r", [.command, .shift])])
         add("Space", [
-            item("New Space…", #selector(addSpace), "n", [.command, .shift]), item("Next Space", #selector(nextSpace), right, [.command, .control]), item("Previous Space", #selector(previousSpace), left, [.command, .control]), .separator(),
+            item("New Space…", #selector(addSpace), "n", [.command, .shift]), item("Next Space", #selector(nextSpace), right, [.command, .option, .control]), item("Previous Space", #selector(previousSpace), left, [.command, .option, .control]), .separator(),
         ] + (1...9).map { item("Space \($0)", #selector(gotoSpace(_:)), String($0), .control, tag: $0 - 1) })
         let ways = [("Left", left), ("Right", right), ("Up", up), ("Down", down)]
         add("Split", [item("Zoom This Part", #selector(zoom), "\r", [.command, .shift]), .separator()]
-            + ways.enumerated().map { item("Move Divider \($1.0)", #selector(arrowKey(_:)), $1.1, [.command, .option, .control], tag: $0) } + [.separator()]
+            + ways.enumerated().map { item("Move Divider \($1.0)", #selector(arrowKey(_:)), $1.1, [.command, .control], tag: $0) } + [.separator()]
             + ways.enumerated().map { item("Swap \($1.0)", #selector(arrowKey(_:)), $1.1, [.command, .option, .shift], tag: 10 + $0) } + [.separator()]
             + [item("Move Tab Up", #selector(arrowKey(_:)), up, [.command, .control, .shift], tag: 22), item("Move Tab Down", #selector(arrowKey(_:)), down, [.command, .control, .shift], tag: 23)])
         add("Go", [

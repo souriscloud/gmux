@@ -3,6 +3,16 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.1
+
+- **Private tabs.** ⌘L blurs the tab you are in, and only your finger on Touch ID, or your Mac password, shows it again. It locks by itself when you go to another tab, close or hide the window, or when the Mac sleeps or locks. Its title and messages stay out of the sidebar, ⌘K, notifications and the answer card.
+- **⌃⌥A always answers.** When nobody waits it says so, instead of only beeping. With the card in view a number counts at once, also with ⌃⌥ still held or after a click into the text.
+- **Safe to work on gmux in gmux.** From inside a session, `gmux stop`, `gmux restart`, ending all sessions and quitting the app are refused, unless you switch on *Agents may end everything* in the settings.
+- **Splits resize as in Ghostty.** ⌃⌘ and the arrows move the divider. Going to the next or previous space is now ⌃⌥⌘ with → or ←.
+- **Menus on glass.** A right click on a tab, group, space, title bar or part of a split brings a menu that looks like the rest of gmux: whose it is at the top, shortcuts beside, and what ends something last.
+- **A closed group shows the tab you are in**, and only that one, until you go elsewhere.
+- **The window stays where you went.** A space that took a moment to be made could pull it away from the session you had chosen since.
+
 ## 0.10.0
 
 - **Answer from anywhere.** When Claude or Codex asks for something while you are in another app, a glass card comes down with the question: the command, the change in colour or the whole plan, and the agent's own answers. Click one, or press ⌃⌥A and its number.

@@ -89,7 +89,7 @@ extension Controller {
             Verb(names: ["go", "to"], usage: "go [session]", help: "switch to a session") { self.sessions($0, "Go to") { self.select(session: $0.id) } },
             Verb(names: ["space"], usage: "space [name]", help: "switch to a space, or make one") { q in
                 Entry.filter(q, l.spaces.map { x in Entry(Icon.image(x.icon, 18, Tint.color(x.color) ?? .white), "Go to \(x.name)", .run { self.go(x.id) }) })
-                    + (q.isEmpty ? [] : [Entry(self.icon("plus"), "New Space “\(q)”", .run { Service.edit("add_space", ["name": q]) { if let id = $0 { self.go(id) } } })])
+                    + (q.isEmpty ? [] : [Entry(self.icon("plus"), "New Space “\(q)”", .run { self.make(q) })])
             },
             Verb(names: ["send", "move"], usage: "send [space]", help: "send this tab to a space") { q in
                 guard let t else { return [] }
@@ -167,7 +167,8 @@ extension Controller {
                 }
             }
         }
-        guard let lines = found.lines else { return [Entry(icon("magnifyingglass"), "Looking for “\(q)”…", .fill("find " + q))] }
+        guard var lines = found.lines else { return [Entry(icon("magnifyingglass"), "Looking for “\(q)”…", .fill("find " + q))] }
+        lines.removeAll { session($0.0)?.hidden ?? false }
         if lines.isEmpty { return [Entry(icon("magnifyingglass"), "“\(q)” is in no session", .fill("find " + q))] }
         return lines.compactMap { id, line in session(id).map { s in Entry(s.kind.badge(20), line, s.name, .run {
             self.select(session: id)

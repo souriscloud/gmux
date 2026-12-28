@@ -16,6 +16,7 @@
 ## Never tried
 
 - Days of normal use, sleep and wake, changing displays.
+- Private tabs with a real finger, and the password instead.
 - The answer card and the quick terminal with real key presses and focus, over other
   apps and full screen; whether the card should stay away while the screen is shared.
 - Notifications on screen, trackpad swipes, dragging by hand, Open at Login.

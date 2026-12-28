@@ -19,6 +19,8 @@ open: [docs/TODO.md](docs/TODO.md).
   gmux needs is passed at the start of a session.
 - Never wait for a window, a program, a file or the network while holding a lock
   in the service, or on the main thread of the app.
+- What shows a session's title, message or branch reads `world`, never `raw`: private
+  tabs depend on it.
 - No panics in the service or the keeper: built with `panic = "abort"`, one ends
   the process. Programs outlive a crash of the service, but not of both. No
   `unwrap` on anything that comes from outside.
@@ -75,6 +77,7 @@ another service to take over.
 | `…/control.rs` | for agents and scripts: guide, waiting, events, options, MCP |
 | `…/ssh.rs`, `shell/` | ssh that installs the terminfo |
 | `…/skill.rs` | what agents get to know of gmux by themselves |
+| `app/Menu.swift` | the menus of a right click |
 | `app/Glass.swift` | the look of everything that pops up; `GMUX_TEST=pop` and `help` for pictures |
 | `app/Help.swift`, `HelpPages.swift` | help and the shortcuts, which are read from the menus |
 | `app/Control.swift` | `gmux app …`: the window and ⌘K without a person |
@@ -84,6 +87,7 @@ another service to take over.
 | `app/Sidebar.swift`, `Header.swift`, `State.swift` | list, title bar, signs |
 | `app/Palette.swift`, `Commands.swift`, `Typed.swift` | ⌘K: panel, commands, written commands |
 | `…/ask.rs` | what Claude or Codex asks, read from its screen and Claude's hook; samples in `crates/gmux/tests/asks` |
+| `app/Private.swift` | private tabs: what is hidden, the veil, Touch ID |
 | `app/Card.swift`, `Quick.swift` | answer card; quick terminal and the system-wide shortcuts |
 | `app/Peek.swift`, `Style.swift`, `MenuBar.swift` | small window and notifications, name and colour, menu bar |
 | `app/Service.swift`, `Model.swift` | the app's side of the service |
@@ -104,7 +108,8 @@ it looks.
 
 ## Release
 
-1. Version in `crates/gmux/Cargo.toml` (one step per batch of changes), then
+1. Version in `crates/gmux/Cargo.toml` (only the last number goes up, also for new
+   features, unless the user says otherwise), then
    `cargo build`, so that `Cargo.lock` follows. What it brings goes into
    `CHANGELOG.md`, for the person who uses it: the app and the release show it.
 2. `tests/all.sh`, commit, push `main`.

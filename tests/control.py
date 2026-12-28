@@ -118,6 +118,22 @@ def approvals():
     assert "got" not in gmux("text", a) and "len" not in gmux("text", s), "answered"
     # Outside it is the person, who has to mean it.
     refused("send", a, "y", why="--force"); refused("key", s, "x", why="--force")
+    # Nor end everything: not all at once, not one by one in a list, not by stopping.
+    all = " ".join(str(s["id"]) for s in json.loads(gmux("ls", "--json")))
+    was = json.loads(gmux("status"))["pid"]
+    for line in ["gmux stop", "gmux restart", "gmux restart --gentle", "gmux kill --all", f"gmux kill {all}", "env -u GMUX_SESSION gmux stop", "sh -c '(gmux kill --all)'"]:
+        code, out = inside(line); assert code == 1 and "for the person" in out, (line, code, out)
+    code, out = inside("gmux option agents_end on"); assert code == 1 and "only the person" in out, out
+    # A service that hangs cannot be asked.
+    gmux("send", agent, f"sleep 0.5; gmux stop > {DIR}/hung 2>&1; echo $? >> {DIR}/hung.code"); time.sleep(0.3)
+    os.kill(was, signal.SIGSTOP)
+    try: wait(lambda: os.path.exists(DIR + "/hung.code") and open(DIR + "/hung.code").read().strip(), "no answer")
+    finally: os.kill(was, signal.SIGCONT)
+    assert open(DIR + "/hung.code").read().strip() == "1" and "for the person" in open(DIR + "/hung").read(), open(DIR + "/hung").read()
+    x = new("extra", "/bin/sleep", "99"); code, out = inside(f"gmux kill {x}"); assert code == 0, out
+    assert json.loads(gmux("status"))["pid"] == was and len(json.loads(gmux("ls", "--json"))) == len(all.split())
+    gmux("option", "agents_end", "on"); code, out = inside("gmux restart"); assert code == 0, out
+    assert json.loads(gmux("status"))["pid"] != was; gmux("option", "agents_end", "off")
     gmux("option", "agents_answer", "on")
     code, out = inside(f"gmux send {a} y"); assert code == 1 and "--force" in out, out
     code, out = inside(f"gmux key --force {a} y enter"); assert code == 0, out
@@ -159,8 +175,8 @@ def app():
         ask("select", "sh"); wait(lambda: ask().get("session") == int(gmux("get", "sh", "id")), ask())
         ask("frame", "80", "90", "900", "600"); w = ask()["window"]; assert (w["x"], w["y"], w["width"], w["height"]) == (80, 90, 900, 600), w
         ask("sidebar", "off"); wait(lambda: not ask()["window"]["sidebar"], "still there"); ask("sidebar", "on"); wait(lambda: ask()["window"]["sidebar"], "not back")
-        all = {c["title"] for c in ask("commands")}
-        assert {"New Session…", "Settings…", "Split Right…"} & all and len(all) > 25, sorted(all)
+        names = {c["title"] for c in ask("commands")}
+        assert {"New Session…", "Settings…", "Split Right…"} & names and len(names) > 25, sorted(names)
         assert any(c["title"] == "Scrollback" for c in ask("commands", "Settings…"))
         ask("run", "settings", "scrollback", "30 000"); wait(lambda: gmux("option", "history") == "30000", gmux("option", "history"))
         assert ask("run", "Settings…")["for"] == "Settings"
@@ -170,6 +186,27 @@ def app():
         ask("space", "robots"); wait(lambda: ask()["space"]["name"] == "Robots", ask()); refused("app", "space", "nowhere", why="no space")
         refused("app", "run", "Make Coffee", why="nothing is called"); refused("app", "dance", why="no command")
         refused("app", "run", "Settings…", "Agents may answer for you", why="only the person")
+        # Something else chosen while a space is made: the window stays there.
+        for i in range(12):
+            ask("run", f"space Late{i}"); wait(lambda: f'"Late{i}"' in gmux("spaces", "--json"), "no space")
+            ask("select", "sh"); time.sleep(0.12); assert ask().get("session") == int(gmux("get", "sh", "id")), (i, ask())
+        # What runs in a session cannot end all of them by way of the window.
+        def inside(*a):
+            f = f"{DIR}/app{time.time()}"; line = " ".join("'" + x + "'" for x in a)
+            gmux("send", "sh", f"gmux app {line} > {f} 2>&1; echo $? >> {f}.code"); wait(lambda: os.path.exists(f + ".code") and open(f + ".code").read().strip(), "nothing back")
+            return int(open(f + ".code").read()), open(f).read()
+        n = len(json.loads(gmux("ls", "--json")))
+        for w in ["End All Sessions…", "Quit gmux Completely…"]:
+            code, out = inside("run", w); assert code == 1 and "for the person" in out, (w, code, out); assert "dialog" not in ask()
+        ask("run", "End All Sessions…"); wait(lambda: "dialog" in ask(), "no dialog")
+        code, out = inside("dialog", f"End {n} Sessions"); assert code == 1 and "for the person" in out, out
+        code, out = inside("dialog", "Cancel"); assert code == 0, out
+        wait(lambda: "dialog" not in ask(), "still asks"); assert len(json.loads(gmux("ls", "--json"))) == n
+        refused("app", "run", "Settings…", "Agents may end everything", why="only the person")
+        # A private tab.
+        ask("run", "Make Tab Private"); wait(lambda: ask().get("locked"), "not locked"); ask("run", "Unlock This Tab…"); assert ask()["locked"]
+        assert [c["detail"] for c in ask("commands") if c["title"] == "sh"] == ["Private · Home"], ask("commands")
+        t = ask()["tab"]; gmux("edit", json.dumps({"op": "set", "id": t, "private": False})); wait(lambda: "locked" not in ask(), "still locked")
         # A dialog is read and answered.
         x = new("busy", "/bin/sleep", "99"); wait(lambda: ask("select", "busy") and ask().get("session") == int(x), ask())
         ask("run", "End Session “busy”"); wait(lambda: "dialog" in ask(), "no dialog")

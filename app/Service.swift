@@ -10,27 +10,29 @@ struct Limit: Decodable, Equatable {
 struct Session: Decodable, Equatable {
     let id: Int
     let name: String
-    let title: String
+    var title: String
     let cwd: String
     let pid: Int32
     let attached: Bool
     /// Wants someone, and is not muted.
     let attention: Bool
     let state: String?
-    let message: String?
+    var message: String?
     let progress: Int?
     let since: Int?
     let model: String?
     let context: Int?
     let limits: [Limit]?
-    let branch: String?
-    let changes: Int?
+    var branch: String?
+    var changes: Int?
     /// Comes back in its conversation; missing from services that cannot do that.
     let resumes: Bool?
     /// It asks for a password.
     let secret: Bool?
     let agent: String?
     let running: String?
+    /// In a tab that is locked, see `veiled`; never sent.
+    var hidden: Bool?
 
     var doing: Doing { Doing(rawValue: state ?? "") ?? .idle }
 }

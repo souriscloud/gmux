@@ -83,6 +83,34 @@ pub fn service_pid() -> Option<i32> {
     owner(&c)
 }
 
+/// A process and those that started it, the closest first.
+pub fn parents(pid: i32) -> impl Iterator<Item = i32> {
+    std::iter::successors(Some(pid), |&pid| {
+        let mut i: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&i) as i32;
+        let ok = pid > 1 && unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut i as *mut _ as _, size) } == size;
+        ok.then_some(i.pbi_ppid as i32)
+    })
+    .take(64)
+}
+
+pub const NOT_FROM_HERE: &str = "this would end or stop every session, and it comes from one of them; that is for the person. They can allow it in gmux: Settings, Agents may end everything";
+
+/// Stopping the service is refused to what runs in it, unless the person has
+/// allowed that. As with approvals, it keeps an accident from happening.
+pub fn may_stop() -> io::Result<()> {
+    if service_pid().is_none() {
+        return Ok(());
+    }
+    match ask_for(&Request::MayStop, Some(Duration::from_secs(1))) {
+        Err(e) if e.to_string() == NOT_FROM_HERE => Err(e),
+        // It hangs, or is from before it could be asked. What runs in a
+        // session was started by the keeper.
+        Err(_) if keep::pid().is_some_and(|k| parents(unsafe { libc::getpid() }).any(|p| p == k)) => Err(io::Error::other(NOT_FROM_HERE)),
+        _ => Ok(()),
+    }
+}
+
 /// The process at the other end.
 pub fn owner(c: &UnixStream) -> Option<i32> {
     let (mut pid, mut len) = (0i32, 4u32);

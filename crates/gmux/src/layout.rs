@@ -49,6 +49,8 @@ pub struct Item {
     pub color: String,
     pub mute: String,
     pub collapsed: bool,
+    /// Only for tabs: the app hides it until the person shows who they are.
+    pub private: bool,
     pub tabs: Vec<Item>,
     pub root: Option<Node>,
 }
@@ -91,6 +93,7 @@ pub enum Edit {
         folder: Option<String>,
         collapsed: Option<bool>,
         mute: Option<String>,
+        private: Option<bool>,
     },
     /// See `Layout::history`.
     History { lines: usize },
@@ -125,11 +128,12 @@ pub enum Edit {
 }
 
 /// Every feature that can be switched; all of them matter to the app as well.
-pub const OPTIONS: [(&str, &str); 20] = [
+pub const OPTIONS: [(&str, &str); 21] = [
     ("resume", "reopen sessions after a restart"),
     ("carry_on", "continue interrupted work by itself"),
     ("fresh", "update Claude in the background"),
     ("agents_answer", "agents may answer approvals, questions and passwords"),
+    ("agents_end", "agents may end all sessions, stop or restart gmux"),
     ("ssh", "ssh installs Ghostty's terminfo on other machines"),
     ("notify", "notifications"),
     ("cards", "a card with the question when an agent waits"),
@@ -388,7 +392,7 @@ impl Layout {
 
     pub fn on(&self, option: &str) -> bool {
         // These cost money or decide something for the person, so only when asked to.
-        self.options.get(option).copied().unwrap_or(!["carry_on", "agents_answer"].contains(&option))
+        self.options.get(option).copied().unwrap_or(!["carry_on", "agents_answer", "agents_end"].contains(&option))
     }
 
     /// Whether a session's state may call for someone, by the strictest of
@@ -466,9 +470,12 @@ impl Layout {
                 self.spaces.push(Space { id, name, icon, color, ..Default::default() });
                 return Ok(Some(id));
             }
-            Edit::Set { id, name, color, icon, folder, collapsed, mute } => {
+            Edit::Set { id, name, color, icon, folder, collapsed, mute, private } => {
                 if mute.as_ref().is_some_and(|m| !["", "done", "all"].contains(&m.as_str())) {
                     return Err("mute is empty, done or all".into());
+                }
+                if private.is_some() && self.item(id).map_or(true, |i| i.group) {
+                    return Err("only a tab can be private".into());
                 }
                 if let Ok(s) = self.space(id) {
                     s.name = name.filter(|n| !n.is_empty()).unwrap_or(std::mem::take(&mut s.name));
@@ -482,6 +489,7 @@ impl Layout {
                     i.color = color.unwrap_or(std::mem::take(&mut i.color));
                     i.mute = mute.unwrap_or(std::mem::take(&mut i.mute));
                     i.collapsed = collapsed.unwrap_or(i.collapsed);
+                    i.private = private.unwrap_or(i.private);
                 }
             }
             Edit::History { lines } => self.history = if lines == 0 { 0 } else { lines.clamp(100, 1_000_000) },
@@ -490,6 +498,8 @@ impl Layout {
                 if a == b {
                     return Ok(None);
                 }
+                let private = self.tab_of(a)?.private || self.tab_of(b)?.private;
+                (self.tab_of(a)?.private, self.tab_of(b)?.private) = (private, private);
                 // By way of a number no session has.
                 for (from, to) in [(a, u32::MAX), (b, a), (u32::MAX, b)] {
                     self.tab_of(from)?.root.as_mut().unwrap().find(from).unwrap().session = Some(to);
@@ -558,8 +568,8 @@ impl Layout {
                 if session == with {
                     return Err("a session cannot be next to itself".into());
                 }
-                self.tab_of(session)?;
-                self.tab_of(with)?;
+                let private = self.tab_of(session)?.private;
+                self.tab_of(with)?.private |= private;
                 self.drop_session(session);
                 self.beside(Node::leaf(session), with, down, before)?;
             }
@@ -570,6 +580,8 @@ impl Layout {
                 if self.tab_of(with)?.id == id {
                     return Err("that is the same tab".into());
                 }
+                let private = self.item(id)?.private;
+                self.tab_of(with)?.private |= private;
                 let node = self.take(id)?.root.ok_or("that tab is empty")?;
                 self.beside(node, with, down, before)?;
             }
@@ -582,6 +594,7 @@ impl Layout {
                 self.drop_session(session);
                 let mut tab = self.tab(session);
                 tab.color = old.color;
+                tab.private = old.private;
                 let id = tab.id;
                 self.put(tab, space, group, Some(at + 1))?;
                 return Ok(Some(id));
@@ -589,7 +602,7 @@ impl Layout {
             Edit::SplitToGroup { id } => {
                 let (space, group, at) = self.where_is(id)?;
                 let old = self.take(id)?;
-                let tabs: Vec<Item> = old.sessions().into_iter().map(|s| self.tab(s)).collect();
+                let tabs: Vec<Item> = old.sessions().into_iter().map(|s| Item { private: old.private, ..self.tab(s) }).collect();
                 if old.group || tabs.len() < 2 {
                     return Err("that tab is not split".into());
                 }
@@ -612,13 +625,14 @@ impl Layout {
                 if all.len() > PANES {
                     return Err(format!("a tab holds up to {PANES} sessions"));
                 }
+                let private = old.tabs.iter().any(|t| t.private);
                 let mut parts: Vec<Node> = old.tabs.into_iter().filter_map(|t| t.root).collect();
                 let mut root = parts.pop().unwrap();
                 while let Some(p) = parts.pop() {
                     root = Node { id: self.id(), parts: vec![p, root], ..Default::default() };
                 }
                 root.even();
-                self.put(Item { id, name: old.name, color: old.color, root: Some(root), ..Default::default() }, space, None, Some(at))?;
+                self.put(Item { id, name: old.name, color: old.color, private, root: Some(root), ..Default::default() }, space, None, Some(at))?;
             }
             Edit::Ratio { id, ratio } => {
                 let n = self.items().flat_map(|i| i.root.iter_mut().chain(i.tabs.iter_mut().filter_map(|t| t.root.as_mut()))).find_map(|r| r.by_id(id));
@@ -665,6 +679,42 @@ mod tests {
 
     fn tab(l: &mut Layout, s: u32) -> u32 {
         l.tab_of(s).unwrap().id
+    }
+
+    #[test]
+    fn private_stays_private() {
+        fn hide(l: &mut Layout, s: u32) {
+            let id = tab(l, s);
+            l.edit(serde_json::from_str(&format!(r#"{{"op":"set","id":{id},"private":true}}"#)).unwrap()).unwrap();
+        }
+        fn is(l: &mut Layout, s: u32) -> bool { l.tab_of(s).unwrap().private }
+        let mut l = with(5);
+        hide(&mut l, 101);
+        assert!(is(&mut l, 101) && !is(&mut l, 102));
+        // Whatever it is put next to, and wherever it is taken.
+        l.edit(Edit::Join { session: 101, with: 102, down: false, before: false }).unwrap();
+        assert!(is(&mut l, 102));
+        l.edit(Edit::Break { session: 101 }).unwrap();
+        assert!(is(&mut l, 101) && is(&mut l, 102));
+        let t = tab(&mut l, 102);
+        l.edit(Edit::JoinTab { id: t, with: 103, down: false, before: false }).unwrap();
+        assert!(is(&mut l, 103));
+        let t = tab(&mut l, 103);
+        l.edit(Edit::SplitToGroup { id: t }).unwrap();
+        assert!(is(&mut l, 102) && is(&mut l, 103));
+        l.edit(Edit::Swap { a: 103, b: 104 }).unwrap();
+        assert!(is(&mut l, 103) && is(&mut l, 104) && !is(&mut l, 105));
+        l.started(106, &Place { split: Some(104), ..Default::default() }).unwrap();
+        assert!(is(&mut l, 106));
+        let (a, b) = (tab(&mut l, 105), tab(&mut l, 101));
+        let g = l.edit(Edit::Group { tabs: vec![a, b], name: "".into(), color: "".into() }).unwrap().unwrap();
+        l.edit(Edit::GroupToSplit { id: g }).unwrap();
+        assert!(is(&mut l, 105));
+        // On disk too, and not for what is no tab.
+        let text = serde_json::to_string(&l).unwrap();
+        assert!(is(&mut Layout::load(&text, &l.sessions()).unwrap(), 101));
+        let home = l.spaces[0].id;
+        assert!(l.edit(serde_json::from_str(&format!(r#"{{"op":"set","id":{home},"private":true}}"#)).unwrap()).is_err());
     }
 
     #[test]
@@ -753,7 +803,7 @@ mod tests {
         let (home, t) = (l.spaces[0].id, tab(&mut l, 101));
         let g = l.edit(Edit::Group { tabs: vec![t], name: "".into(), color: "".into() }).unwrap().unwrap();
         let mute = |l: &mut Layout, id, m: &str| {
-            l.edit(Edit::Set { id, name: None, color: None, icon: None, folder: None, collapsed: None, mute: Some(m.into()) })
+            l.edit(Edit::Set { id, name: None, color: None, icon: None, folder: None, collapsed: None, mute: Some(m.into()), private: None })
         };
         assert!(l.may_call(101, State::Done) && !l.may_call(101, State::Working));
         mute(&mut l, g, "done").unwrap();

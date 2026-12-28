@@ -67,7 +67,10 @@ final class Header: NSTitlebarAccessoryViewController {
             super.layout()
             header?.place()
         }
-        override func menu(for _: NSEvent) -> NSMenu? { header?.makeMenu() }
+        override func menu(for _: NSEvent) -> NSMenu? {
+            header?.onMenu()
+            return nil
+        }
     }
 
     /// A small rounded button: folder, branch, state.
@@ -153,7 +156,7 @@ final class Header: NSTitlebarAccessoryViewController {
     private let sign = Chip(nil), lock = Chip("lock.fill"), folder = Chip("folder"), git = Chip("arrow.triangle.branch"), row = NSStackView()
     private var tiles: [Tile] = [], gauges: [Gauge] = []
     private(set) var model = Model()
-    var makeMenu: () -> NSMenu? = { nil }
+    var onMenu: () -> Void = {}
     var onPart: (Int) -> Void = { _ in }, onName: () -> Void = {}, onFolder: () -> Void = {}, onGit: () -> Void = {}
 
     init() {
@@ -305,7 +308,7 @@ extension Controller {
         m.color = t.color
         m.parts = all.map { .init(id: $0.id, kind: $0.kind, look: look($0), name: "\($0.name) · \($0.detail)", inUse: $0.id == s?.id) }
         if let s {
-            m.folder = s.folder
+            m.folder = s.hidden ?? false ? "" : s.folder
             m.git = s.git
             m.lock = s.secret ?? false ? "Password" : ""
         }
@@ -332,9 +335,9 @@ extension Controller {
         header.onName = { [weak self] in self?.style.open(self?.tab == nil ? .space : self?.tab?.isSplit == true ? .split : .session) }
         header.onFolder = { [weak self] in if let s = self?.focused.flatMap({ self?.session($0) }) { NSWorkspace.shared.open(URL(fileURLWithPath: s.cwd)) } }
         header.onGit = { [weak self] in if let self, let s = self.focused.flatMap(self.session) { self.showChanges(s) } }
-        header.makeMenu = { [weak self] in
-            guard let self, let t = self.tab else { return nil }
-            return self.menu((self.focused.map(self.sessionCommands) ?? []) + self.tabCommands(t))
+        header.onMenu = { [weak self] in
+            guard let self, let t = self.tab else { return }
+            if let id = self.focused { self.menuSession(id, tab: t) } else { self.menuTab(t) }
         }
         stage.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: stage, queue: nil) { [weak self] _ in self?.fitHeader() }

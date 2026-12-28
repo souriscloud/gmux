@@ -169,6 +169,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private var told: [Int: String]?
     /// May show it in another way; if it does not, it calls back.
     var first: (Session, @escaping () -> Void) -> Void = { $1() }
+    /// What may be said of it where anybody looks.
+    var tame: (Session) -> Session = { $0 }
     var onOpen: (Int) -> Void = { _ in }, onAnswer: (Int) -> Void = { _ in }
     private var center: UNUserNotificationCenter? { Controller.test == nil && Bundle.main.bundleIdentifier != nil ? .current() : nil }
 
@@ -199,9 +201,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     private func post(_ s: Session) {
         guard let center else { return }
+        let s = tame(s)
         let c = UNMutableNotificationContent()
         c.title = "\(s.name) \(s.doing.words)"
-        c.body = (s.message ?? "").isEmpty ? s.kind.title + " · " + (s.title.isEmpty ? s.folder : s.title) : s.message!
+        c.body = (s.message ?? "").isEmpty ? s.hidden ?? false ? s.detail : s.kind.title + " · " + (s.title.isEmpty ? s.folder : s.title) : s.message!
         c.userInfo = ["session": s.id]
         if s.doing.blocked {
             c.categoryIdentifier = "blocked"

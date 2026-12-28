@@ -217,7 +217,7 @@ extension Controller {
         check("drag web into the group", "{gmux web} api|tmp orbit|review notes", { self.sidebar.drop(.item(tab("web")), 0, true) })
         check("reorder in the group", "{web gmux} api|tmp orbit|review notes", { self.sidebar.drop(.item(tab("web")), line("gmux"), false) })
         check("ctrl 2", "Client Work", { key("2", .control) }, { self.current!.name })
-        check("cmd ctrl left", "Home", { key(String(UnicodeScalar(NSLeftArrowFunctionKey)!), [.command, .control]) }, { self.current!.name })
+        check("cmd ctrl alt left", "Home", { key(String(UnicodeScalar(NSLeftArrowFunctionKey)!), [.command, .option, .control]) }, { self.current!.name })
         check("cmd 1", "web", { key("1", .command) }, { self.focused.flatMap { self.session($0)?.name } ?? "-" })
         check("cmd K", "true", { key("k", .command) }, { String(self.palette.window.isVisible) })
         // States, and going to whoever waits.
@@ -254,7 +254,7 @@ extension Controller {
         func arrow(_ k: Int, _ m: NSEvent.ModifierFlags) { key(String(UnicodeScalar(k)!), m) }
         let parts = { [self] in stage.visible.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }.map { session($0.session)?.name ?? "?" }.joined(separator: " ") }
         check("swap upwards", "tmp web", { self.select(session: n("web")); if self.stage.neighbour(0, 1) != nil { arrow(NSDownArrowFunctionKey, [.command, .option, .shift]) } }, parts)
-        check("divider by keyboard", "true", { mark = self.tab!.root!.ratio; arrow(NSUpArrowFunctionKey, [.command, .option, .control]) }, { String(abs(abs(self.tab!.root!.ratio - mark) - 0.05) < 0.001) })
+        check("divider by keyboard", "true", { mark = self.tab!.root!.ratio; arrow(NSUpArrowFunctionKey, [.command, .control]) }, { String(abs(abs(self.tab!.root!.ratio - mark) - 0.05) < 0.001) })
         check("zoom", "1", { key("\r", [.command, .shift]) }, { String(self.stage.visible.filter { !$0.isHidden }.count) })
         check("zoom back", "2", { key("\r", [.command, .shift]) }, { String(self.stage.visible.filter { !$0.isHidden }.count) })
         func drop(_ c: Cargo, _ who: String, _ x: CGFloat, _ y: CGFloat) {
@@ -391,12 +391,45 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         check("put away stays away", "none", { asks("command"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.card.open(n("gmux")); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.card.putAway(); if let s = self.session(n("gmux")) { self.card.offer(s) { print("    told") } } } } }, shown)
         check("the same later is news", "command 3", { tell("gmux", "idle"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { asks("command"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if let s = self.session(n("gmux")) { self.card.offer(s) {} } } } }, shown)
         check("over", "none", { tell("gmux", "idle") }, shown)
+        func soon(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+        check("shortcut, nobody waits", "Nobody needs an answer", { for s in self.world.sessions where s.doing.blocked { tell(s.name, "idle") }; soon(0.8) { self.keys.pretend(.card) } }, { [self] in card.note.words })
+        check("shortcut brings the card", "command 3", { asks("command"); soon(0.5) { self.keys.pretend(.card) } }, shown)
+        check("a number at once, after a click", "true", { soon(0.8) { self.card.type("1", 18, [.control, .option]) } }, { [self] in String(card.answered) })
+        check("and over", "none", { tell("gmux", "idle") }, shown)
+        // Private tabs.
+        let hides = { [self] in "\(stage.locked) \(!stage.veil.isHidden) \(window.firstResponder === stage.veil) \(session(n("gmux"))?.detail ?? "-")" }
+        check("made private", "true true true Private", { self.select(session: n("gmux")); soon(0.3) { self.lockTab() } }, hides)
+        check("no key gets through", "false false", { self.stage.focus(n("gmux")); self.window.makeFirstResponder(self.stage.current?.term) }, { [self] in "\(window.firstResponder is TerminalView) \(stage.current?.term.accessibilityValue() != nil)" })
+        check("opened", "false false true", { self.unlocked(self.tab!.id) }, { [self] in "\(stage.locked) \(!stage.veil.isHidden) \(window.firstResponder is TerminalView && !(session(n("gmux"))?.hidden ?? false))" })
+        check("locks when left", "false false Private", { self.select(session: n("notes")) }, { [self] in "\(stage.locked) \(!stage.veil.isHidden) \(session(n("gmux"))?.detail ?? "-")" })
+        check("and is when back", "true true true Private", { self.select(session: n("gmux")) }, hides)
+        check("a finger for another tab", "true", { self.unlocked(tab("notes")) }, { [self] in String(stage.locked) })
+        check("no card and no small window", "none false gmux", { self.select(session: n("notes")); asks("command"); soon(0.5) { self.card.open(n("gmux")) } }, { [self] in "\(shown()) \(peek.isVisible) \(focused.flatMap { session($0)?.name } ?? "-")" })
+        check("its words stay out of the lists", "", { tell("gmux", "blocked:kind=permission:msg=QXBwbHk/") }, { [self] in (commandPage().entries("").map(\.detail) + [window.subtitle, headline().sub, headline().folder]).filter { $0.contains("Apply") || $0.contains("npm") }.joined() })
+        check("not found by its text", "“npm publish” is in no session", {}, { [self] in typed("find npm publish").first?.title ?? "-" })
+        check("locks at once", "true", { self.unlocked(self.tab!.id); soon(0.2) { self.lock() } }, { [self] in String(stage.locked && opened == nil) })
+        check("still private in a split", "true true", { Service.edit("join", ["session": n("gmux"), "with": n("notes"), "down": false]); soon(0.5) { self.select(session: n("notes")) } }, { [self] in "\(stage.locked) \(self.tab?.isSplit ?? false)" })
+        check("and out of it", "true true", { Service.edit("break", ["session": n("gmux")]) }, { [self] in "\(isPrivate(n("gmux"))) \(isPrivate(n("notes")))" })
+        check("no longer", "false false false", { for w in ["gmux", "notes"] { Service.edit("set", ["id": tab(w), "private": false]) }; tell("gmux", "idle") }, { [self] in "\(isPrivate(n("gmux"))) \(isPrivate(n("notes"))) \(stage.locked)" })
         check("quick terminal", "true Quick", { self.keys.pretend(.quick) }, { [self] in "\(quick.isVisible) \(world.layout.space(of: world.layout.tab(with: quick.session)?.id)?.name ?? "-")" })
         var fast = 0
         check("put away, and it goes on", "false true", { fast = self.quick.session ?? 0; self.quick.toggle() }, { [self] in "\(quick.isVisible) \(session(fast) != nil)" })
         check("the same again", "true", { self.quick.toggle() }, { [self] in String(quick.session == fast) })
         check("kept as a tab", "Home false", { self.go(self.world.layout.spaces[0].id); self.quick.keep() }, { [self] in "\(world.layout.space(of: world.layout.tab(with: fast)?.id)?.name ?? "-") \(quick.isVisible)" })
         check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group(of: tab("gmux"))!.id, "collapsed": true]) }, { String(self.sidebar.line(tab("gmux"))) })
+        func tap(_ code: UInt16) { if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code) { _ = menus.key(e) } }
+        check("closed, but the tab in view shows", "true true", { self.select(tab: tab("gmux")) }, { [self] in "\(sidebar.line(tab("gmux")) >= 0) \(world.layout.group(of: tab("gmux"))?.collapsed ?? false)" })
+        check("gone when another one is", "-1", { self.select(tab: tab("orbit")) }, { String(self.sidebar.line(tab("gmux"))) })
+        check("right click", "true true", { self.sidebar.poke(tab("orbit")) }, { [self] in "\(menus.titles.count > 5) \(menus.titles.last?.hasPrefix("End ") ?? false)" })
+        check("menu by keyboard", "true", { tap(125) }, { [self] in String(menus.current != "" && menus.current == menus.titles.first) })
+        check("what ends is last", "true", { tap(126) }, { [self] in String(menus.current != "" && menus.current == menus.titles.last) })
+        check("a command from the menu", "true 0", { for _ in self.menus.titles where self.menus.current != "Make Tab Private" { tap(125) }; tap(36) }, { [self] in "\(world.layout.item(tab("orbit"))?.private ?? false) \(menus.titles.count)" })
+        var shorts = -1, named = ""
+        func menuW() -> Bool { NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13).map(menus.key) ?? false }
+        var held = false
+        check("of the tab in front, with shortcuts", "true", { self.sidebar.poke(tab("orbit")) }, { [self] in String(menus.shortcuts > 0) })
+        check("of another, no shortcut ends the wrong one", "0 true 0 true", { self.sidebar.poke(self.current!.tabs.first { $0.id != self.tab?.id && self.sidebar.line($0.id) >= 0 }?.id ?? 0); named = self.menus.titles.last ?? ""; shorts = self.menus.shortcuts; held = menuW() }, { [self] in "\(shorts) \(held) \(menus.titles.count) \(named.hasPrefix("End "))" })
+        check("esc closes the menu", "0", { self.sidebar.poke(tab("orbit")); tap(53) }, { String(self.menus.titles.count) })
         var i = 0
         func go() {
             guard i < steps.count else {
@@ -495,6 +528,19 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         return "\\033[2J\\033[H" + l.joined(separator: "\\r\\n") + "\\033]7501;state=blocked:kind=\(state)\\007"
     }
 
+    /// The real sensor, for a moment: its sign in the glass, and gone with the tab.
+    func tryTouch() {
+        let ids = world.sessions.map(\.id)
+        func at(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+        select(session: ids[0])
+        at(0.5) { self.lockTab() }
+        at(2) { print("shot touch", self.window.windowNumber, "listens", self.stage.veil.listens, "sign", self.stage.veil.room); fflush(stdout) }
+        at(3.5) { self.select(session: ids[1]) }
+        at(4.5) { print("left", self.stage.locked, self.stage.veil.listens); fflush(stdout) }
+        at(5) { self.select(session: ids[0]); self.unlocked(self.tab!.id) }
+        at(5.5) { print("shot last", self.stage.locked, self.stage.veil.listens); fflush(stdout) }
+    }
+
     /// Everything that pops up, for screenshots.
     func tryPop() {
         func made() -> Session? { world.sessions.first { $0.name == "gmux" } }
@@ -505,11 +551,12 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
             ("settings", { self.palette.open(self.settingsPage(), over: self.window) }), ("pink", { self.palette.close(); if let s = self.current { Service.edit("set", ["id": s.id, "color": "pink"]) } }), ("again", { self.palette.open(self.commandPage(), over: self.window) }),
             ("name", { self.palette.close(); self.style.open(); if let s = self.world.sessions.first(where: { $0.name == "orbit" }) { Service.run(["send", String(s.id), "--force", "\\033]7501;state=blocked:kind=permission:msg=QmFzaDogbnBtIHB1Ymxpc2ggLS1hY2Nlc3MgcHVibGlj\\007Bash: npm publish --access public\\n\\n  1. Yes\\n  2. No"]) } }), ("peek", { self.style.press(#selector(NSResponder.cancelOperation(_:))); self.answerNext() }), ("find", { self.peek.close(); self.find(); self.stage.find("a") }),
             ("card", { self.stage.search.close(); ask("command"); wait { self.card.offer($0) {} } }), ("change", { ask("change") }), ("question", { ask("question") }), ("words", { self.card.press(4) }),
-            ("quick", { self.card.close(); self.quick.toggle() }), ("last", {}),
+            ("quick", { self.card.close(); self.quick.toggle() }), ("menu", { self.quick.leave(); if let s = made(), let t = self.world.layout.tab(with: s.id) { self.sidebar.poke(t.id) } }), ("menu2", { if let g = self.world.layout.spaces[0].items.first(where: \.group) { self.menuGroup(g) } }), ("note", { self.menus.close(); self.card.note.show("Nobody needs an answer", "2 working  ·  11 idle", self.tint) }),
+            ("open", { if let s = made() { Service.run(["send", String(s.id), "--force", "\\033[2J\\033[H" + (1...30).map { "\\033[3\($0 % 8)m\($0) the password of customer number \($0 * 7919) is \"hunter\($0)\", do not tell anybody" }.joined(separator: "\\r\\n")]); self.select(session: s.id) } }), ("private", { self.lockTab() }), ("private2", {}), ("last", {}),
         ]
         for (i, a) in all.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6, execute: a.1)
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6 + 1) { print("shot", a.0, ["card", "change", "question", "words"].contains(a.0) ? self.card.number : a.0 == "quick" ? self.quick.windowNumber : a.0 == "name" ? self.style.number : a.0 == "peek" ? self.peek.windowNumber : ["find", "pink"].contains(a.0) ? self.window.windowNumber : self.palette.window.windowNumber); fflush(stdout) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6 + 1) { print("shot", a.0, ["card", "change", "question", "words"].contains(a.0) ? self.card.number : a.0 == "quick" ? self.quick.windowNumber : a.0.hasPrefix("menu") ? self.menus.number : a.0 == "note" ? self.card.note.number : a.0 == "name" ? self.style.number : a.0 == "peek" ? self.peek.windowNumber : ["find", "pink", "open", "private", "private2"].contains(a.0) ? self.window.windowNumber : self.palette.window.windowNumber); fflush(stdout) }
         }
     }
 
@@ -577,7 +624,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
     }
 
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

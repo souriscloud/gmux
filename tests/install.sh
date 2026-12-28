@@ -20,8 +20,16 @@ go() { # what is expected
   [ "$(ls -A "$D/apps")" = gmux.app ] || bad "$1: left $(ls -A "$D/apps")"
 }
 go new
-# An older one in use, with a session that has to go on.
-plutil -replace CFBundleShortVersionString -string 0.0.1 "$D/apps/gmux.app/Contents/Info.plist"; codesign --force -s - "$D/apps/gmux.app" 2>/dev/null
+kill $(app); "$D/apps/gmux.app/Contents/MacOS/gmux" stop
+# An older one in use, with a session that has to go on. In a folder of its own and
+# made before it is opened: macOS may protect an app from changes once it was.
+mkdir "$D/two"; ditto "$A" "$D/two/gmux.app"
+plutil -replace CFBundleShortVersionString -string 0.0.1 "$D/two/gmux.app/Contents/Info.plist" || bad "no older one"
+codesign --force -s - "$D/two/gmux.app" 2>/dev/null
+mv "$D/apps" "$D/one"; mv "$D/two" "$D/apps"
+GMUX_TEST=install "$D/apps/gmux.app/Contents/MacOS/gmux-app" 2>/dev/null &
+for _ in $(seq 50); do [ -n "$(app)" ] && [ -S "$GMUX_SOCKET" ] && break; sleep .1; done; sleep 1
+[ "$(version)" = 0.0.1 ] || bad "the older one is $(version)"
 G=$D/apps/gmux.app/Contents/MacOS/gmux
 "$G" new -n goes -- /bin/sleep 987 >/dev/null; was=$("$G" ls --json | grep -o '"pid":[0-9]*'); one=$(app)
 go update

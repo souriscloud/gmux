@@ -94,6 +94,8 @@ pub enum Request {
     /// Puts the installed version of Claude under every session that can take
     /// it now, and says what became of each.
     Refresh,
+    /// Whether whoever asks may stop or replace the service.
+    MayStop,
     /// Gives all sessions to the service of this program and ends.
     HandOver { exe: std::path::PathBuf },
 }

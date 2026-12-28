@@ -60,7 +60,7 @@ gmux status                                 the service: process, version, sessi
 gmux refresh                                a new version of Claude for the sessions that wait;
                                             says which were left alone, and why
 gmux stop                                   end the service; agents and shells are opened
-                                            again when it next starts
+                                            again when it next starts; not from inside a session
 gmux restart [--gentle]                     another service, programs go on;
                                             --gentle: only if nothing is in the way
 gmux serve                                  run the service (starts by itself)";
@@ -360,8 +360,14 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
             }
             out.flush()?;
         }
-        Some("restart") => client::restart(args.next().as_deref() == Some("--gentle"))?,
-        Some("stop") => client::stop()?,
+        Some("restart") => {
+            client::may_stop()?;
+            client::restart(args.next().as_deref() == Some("--gentle"))?;
+        }
+        Some("stop") => {
+            client::may_stop()?;
+            client::stop()?;
+        }
         Some("status") => {
             // Never starts the service, only looks.
             let Some(pid) = client::service_pid() else {

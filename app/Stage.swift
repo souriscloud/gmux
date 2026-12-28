@@ -18,7 +18,9 @@ final class Stage: NSView {
     enum Side { case left, right, top, bottom, middle }
     /// Where a drop would go.
     private let target = NSView()
-    let search = SearchBar()
+    let search = SearchBar(), veil = Veil()
+    var isLocked: (Item?) -> Bool = { _ in false }
+    private(set) var locked = false
     /// The part in use alone, the others behind it.
     var zoomed = false {
         didSet {
@@ -29,7 +31,7 @@ final class Stage: NSView {
             }
         }
     }
-    var paneMenu: (Int) -> NSMenu? = { _ in nil }
+    var paneMenu: (Int) -> Void = { _ in }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -40,6 +42,7 @@ final class Stage: NSView {
         target.isHidden = true
         addSubview(target)
         addSubview(search)
+        addSubview(veil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -56,7 +59,7 @@ final class Stage: NSView {
 
     private func goal(_ i: NSDraggingInfo) -> (Cargo, Pane, Side)? {
         let at = convert(i.draggingLocation, from: nil)
-        guard let cargo = Cargo.read(i), let p = visible.first(where: { !$0.isHidden && $0.frame.contains(at) }) else { return nil }
+        guard !locked, let cargo = Cargo.read(i), let p = visible.first(where: { !$0.isHidden && $0.frame.contains(at) }) else { return nil }
         switch cargo {
         case let .session(s) where s == p.session: return nil
         case let .item(t) where t == tab?.id: return nil
@@ -69,7 +72,7 @@ final class Stage: NSView {
     /// Files from elsewhere: their paths are written where they are dropped.
     private func files(_ i: NSDraggingInfo) -> (String, Pane)? {
         let at = convert(i.draggingLocation, from: nil)
-        guard let t = Ghostty.paths(i.draggingPasteboard), let p = visible.first(where: { !$0.isHidden && $0.frame.contains(at) }) else { return nil }
+        guard !locked, let t = Ghostty.paths(i.draggingPasteboard), let p = visible.first(where: { !$0.isHidden && $0.frame.contains(at) }) else { return nil }
         return (t, p)
     }
 
@@ -141,8 +144,12 @@ final class Stage: NSView {
     func show(_ item: Item?, focus: Int?) {
         let ids = item?.sessions ?? []
         let moved = item?.id != tab?.id
-        if moved { search.close() }
+        locked = isLocked(item)
+        if moved || locked { search.close() }
         tab = item
+        // First of all, and off again only once something else is in view.
+        if locked, let item { veil.cover(item.id, tint: tint) }
+        panes.forEach { $0.term.locked = locked && ids.contains($0.session) }
         focused = focus ?? ids.first
         if moved || ids.count < 2 { zoomed = false }
         turn += 1
@@ -154,6 +161,7 @@ final class Stage: NSView {
             item?.root?.rects(bounds, gap: 1, { if $0 == id { size = $1.size } })
             let p = Pane(id, scale: window?.backingScaleFactor ?? 2, size: size)
             p.alphaValue = wasEmpty ? 1 : 0
+            p.term.locked = locked
             p.term.onClose = { [weak self, weak p] in
                 // The connector ended: the session did, or another window took it.
                 if let self, let p {
@@ -171,7 +179,7 @@ final class Stage: NSView {
             p.onBar = { [weak self] b in
                 b.onClose = { self?.onClose(id) }
                 b.onPress = { self?.focus(id) }
-                b.makeMenu = { self?.paneMenu(id) }
+                b.onMenu = { self?.paneMenu(id) }
             }
             panes.append(p)
             addSubview(p)
@@ -186,6 +194,7 @@ final class Stage: NSView {
         let late = visible.filter { !$0.term.shown }
         let reveal = { [weak self] in
             guard let self, self.turn == now else { return }
+            if !self.locked { self.veil.uncover() }
             for p in self.panes {
                 let on = self.tab?.sessions.contains(p.session) ?? false
                 if on {
@@ -210,7 +219,7 @@ final class Stage: NSView {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: reveal)
         }
         while panes.count > max(keep, ids.count) { drop(panes.last!) }
-        if moved || window?.firstResponder as? TerminalView !== current?.term { window?.makeFirstResponder(current?.term) }
+        if locked { window?.makeFirstResponder(veil) } else if moved || window?.firstResponder as? TerminalView !== current?.term { window?.makeFirstResponder(current?.term) }
         mark()
     }
 
@@ -233,12 +242,12 @@ final class Stage: NSView {
     var onScreen: Bool { Controller.test != nil || window?.occlusionState.contains(.visible) ?? true }
 
     func find(_ text: String? = nil) {
-        guard let t = current?.term else { return }
+        guard !locked, let t = current?.term else { return }
         search.open(t, text)
         place()
     }
 
-    func focus(_ session: Int) { if let p = pane(session) { window?.makeFirstResponder(p.term) } }
+    func focus(_ session: Int) { if !locked, let p = pane(session) { window?.makeFirstResponder(p.term) } }
 
     func drop(_ p: Pane) {
         if search.term === p.term { search.close() }
@@ -251,6 +260,8 @@ final class Stage: NSView {
         panes.forEach(drop)
         tab = nil
         focused = nil
+        locked = false
+        veil.uncover()
         place()
     }
 
@@ -315,6 +326,10 @@ final class Stage: NSView {
             addSubview(search)
             let f = search.term.flatMap { t in visible.first { $0.term === t } }?.frame ?? bounds
             search.frame = NSRect(x: max(f.maxX - 312, f.minX + 4), y: f.minY + ((tab?.isSplit ?? false) ? 32 : 8), width: min(300, f.width - 8), height: 36)
+        }
+        if !veil.isHidden {
+            addSubview(veil)
+            veil.frame = bounds
         }
     }
 
@@ -382,7 +397,7 @@ final class PaneBar: NSView, NSDraggingSource {
     private let icon = NSImageView(), state = StateView(), name = NSTextField(labelWithString: ""), close = NSButton()
     var onClose: () -> Void = {}
     var onPress: () -> Void = {}
-    var makeMenu: () -> NSMenu? = { nil }
+    var onMenu: () -> Void = {}
 
     init() {
         super.init(frame: .zero)
@@ -442,7 +457,10 @@ final class PaneBar: NSView, NSDraggingSource {
 
     @objc private func end() { onClose() }
     override func mouseDown(with _: NSEvent) { onPress() }
-    override func menu(for _: NSEvent) -> NSMenu? { makeMenu() }
+    override func menu(for _: NSEvent) -> NSMenu? {
+        onMenu()
+        return nil
+    }
 
     override func mouseDragged(with e: NSEvent) {
         let p = NSPasteboardItem()

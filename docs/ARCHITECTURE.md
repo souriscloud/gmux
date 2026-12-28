@@ -117,6 +117,12 @@ that allows it, here and through ⌘K, and typing through `gmux attach`. It guar
 against an agent that is too eager. One that wants to get around it can, as it runs as
 the same user.
 
+Ending every session, stopping, restarting and quitting are refused in the same way
+(`may_stop`, option `agents_end`): in the service for `kill` and `hand_over`, in the
+command line before it sends a signal, and in the app for ⌘K and its dialogs. If the
+service hangs, the command line looks for the keeper among its own parents. What asks
+from a session of another service, such as a test inside gmux, is not inside this one.
+
 ## What terminal this is (`identify` in `service.rs`, `ssh.rs`, `shell/`)
 
 Sessions are `TERM=xterm-256color`, because TERM travels (ssh, sudo, containers) and its
@@ -189,6 +195,17 @@ invisible until its picture is complete, which `gmux attach` says with the title
 another window has it. A session is in one place at a time: while it is in the
 small window or the quick terminal its tab has a gap, and choosing the tab brings
 it back.
+
+## Private tabs (`Private.swift`)
+
+`private` is kept with the tab in the layout, and whatever it is split or joined with
+becomes private too. Which one is open is only known to the app, and forgotten when
+another tab is shown, the window closes or hides, or the Mac sleeps or locks. The app
+keeps the list as it came in `raw`, and everything else reads `world`, where sessions in
+a locked tab have no title, message or branch: a new place that shows them needs no
+care. The veil comes before the terminal and goes only when another picture is there,
+and a terminal below it takes no keyboard. Cards and the small window, which come over
+other apps, are never used for private tabs. It is against eyes. `gmux text` reads on.
 
 ## Questions of agents
 

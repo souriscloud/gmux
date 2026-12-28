@@ -15,7 +15,7 @@ struct Layout: Decodable, Equatable {
     var lines: Int { history ?? 50_000 }
 
     init(spaces: [Space] = []) { self.spaces = spaces }
-    func on(_ option: String) -> Bool { options[option] ?? !["carry_on", "agents_answer"].contains(option) }
+    func on(_ option: String) -> Bool { options[option] ?? !["carry_on", "agents_answer", "agents_end"].contains(option) }
     /// Whether its tab, group or space is muted: "", "done" or "all".
     func mute(_ session: Int) -> String {
         guard let t = tab(with: session) else { return "" }
@@ -49,6 +49,8 @@ struct Item: Decodable, Equatable {
     var group: Bool
     var name, color, mute: String
     var collapsed: Bool
+    /// Missing from services that do not know it.
+    var `private`: Bool?
     var tabs: [Item]
     var root: Node?
 
@@ -142,6 +144,7 @@ extension Session {
     static let interrupted = "Interrupted by a restart"
     var detail: String {
         let m = message ?? ""
+        if hidden ?? false { return doing.needs ? doing.words.prefix(1).uppercased() + doing.words.dropFirst() + " · Private" : "Private" }
         if doing.needs { return doing.words.prefix(1).uppercased() + doing.words.dropFirst() + (m.isEmpty ? "" : " · " + m) }
         return label + " · " + (doing == .working && !m.isEmpty ? m : title.isEmpty || title == name ? folder : title)
     }

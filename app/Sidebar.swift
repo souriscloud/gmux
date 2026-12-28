@@ -29,21 +29,22 @@ struct SideRow: Equatable {
     var part = Part.whole
     var key: String { kind == .pane ? "p\(session!)" : "i\(item.id)" }
 
-    static func all(_ s: Space?) -> [SideRow] {
+    /// A closed group still shows the tab that is in view, until another one is.
+    static func all(_ s: Space?, open: Int? = nil) -> [SideRow] {
         func rows(_ t: Item, _ g: Item?) -> [SideRow] {
             let ids = t.sessions
             guard ids.count > 1 else { return [SideRow(kind: .tab, item: t, session: ids.first, group: g)] }
             return [SideRow(kind: .split, item: t, group: g, part: .top)] + ids.map { SideRow(kind: .pane, item: t, session: $0, group: g, part: $0 == ids.last ? .bottom : .middle) }
         }
-        return (s?.items ?? []).flatMap { i in i.group ? [SideRow(kind: .group, item: i)] + (i.collapsed ? [] : i.tabs.flatMap { rows($0, i) }) : rows(i, nil) }
+        return (s?.items ?? []).flatMap { i in i.group ? [SideRow(kind: .group, item: i)] + i.tabs.filter { !i.collapsed || $0.id == open }.flatMap { rows($0, i) } : rows(i, nil) }
     }
 }
 
-final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private unowned let c: Controller
     private var rows: [SideRow] = []
     private var space: Int?
-    private let table = NSTableView(), scroll = Swipe(), wash = CAGradientLayer()
+    private let table = List(), scroll = Swipe(), wash = CAGradientLayer()
     private let icon = NSButton(), name = NSTextField(labelWithString: ""), plus = NSButton()
     let spaces: SpaceBar
     private let elsewhere = Elsewhere(), notice = Notice()
@@ -71,8 +72,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
         table.doubleAction = #selector(renamed)
         table.registerForDraggedTypes([.gmux])
         table.setDraggingSourceOperationMask(.move, forLocal: true)
-        table.menu = NSMenu()
-        table.menu?.delegate = self
+        table.onMenu = { [weak self] in self?.menu($0) }
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -134,7 +134,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
 
     func update(by step: Int = 0) {
         guard let s = c.current else { return }
-        let new = SideRow.all(s)
+        let new = SideRow.all(s, open: c.tab?.id)
         if name.stringValue != s.name { name.stringValue = s.name }
         icon.image = Icon.image(s.icon, 16, c.tint)
         // The space's colour washes over the glass.
@@ -187,7 +187,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
     }
 
     @objc private func new() { c.newSession() }
-    @objc private func settings() { if let s = c.current { NSMenu.popUp(c.menu(c.spaceCommands(s)), at: icon) } }
+    @objc private func settings() { if let s = c.current { c.menuSpace(s, below: icon) } }
 
     @objc private func clicked() {
         guard rows.indices.contains(table.clickedRow) else { return }
@@ -214,15 +214,20 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
         }
     }
 
-    func menuNeedsUpdate(_ m: NSMenu) {
-        m.removeAllItems()
-        guard rows.indices.contains(table.clickedRow) else { return c.fill(m, c.current.map(c.spaceCommands) ?? []) }
-        let r = rows[table.clickedRow]
+    private func menu(_ i: Int) {
+        guard rows.indices.contains(i) else { return c.current.map { c.menuSpace($0) } ?? () }
+        let r = rows[i]
         switch r.kind {
-        case .group: c.fill(m, c.groupCommands(r.item))
-        case .split: c.fill(m, c.tabCommands(r.item))
-        case .tab, .pane: c.fill(m, c.sessionCommands(r.session!) + c.tabCommands(r.item))
+        case .group: c.menuGroup(r.item)
+        case .split: c.menuTab(r.item)
+        case .tab, .pane: if let s = r.session { c.menuSession(s, tab: r.item) }
         }
+    }
+
+    /// A right click on that tab, for the self-test.
+    func poke(_ item: Int) {
+        let r = table.rect(ofRow: line(item)), p = table.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+        if let e = NSEvent.mouseEvent(with: .rightMouseDown, location: p, modifierFlags: [], timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { table.rightMouseDown(with: e) }
     }
 
     func numberOfRows(in _: NSTableView) -> Int { rows.count }
@@ -305,8 +310,15 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuD
     }
 }
 
-extension NSMenu {
-    static func popUp(_ m: NSMenu, at v: NSView) { m.popUp(positioning: nil, at: NSPoint(x: 0, y: v.isFlipped ? v.bounds.maxY + 4 : -4), in: v) }
+/// Asks for the row that is under the pointer, or none.
+private final class List: NSTableView {
+    var onMenu: (Int) -> Void = { _ in }
+    override func menu(for e: NSEvent) -> NSMenu? {
+        onMenu(row(at: convert(e.locationInWindow, from: nil)))
+        return nil
+    }
+    // With ctrl held it was for the menu.
+    override func mouseDown(with e: NSEvent) { if !e.modifierFlags.contains(.control) { super.mouseDown(with: e) } }
 }
 
 /// Two fingers sideways go to the next space.
@@ -470,6 +482,7 @@ final class SideCell: NSTableCellView {
             sub = one?.detail ?? ""
             icon.image = one?.kind.badge(r.kind == .tab ? 24 : 16)
         }
+        if r.kind == .tab || r.kind == .split, r.item.private ?? false { icon.image = Veil.mark(icon.image, open: !c.isLocked(r.item)) }
         let front = r.kind == .pane && r.session == c.focused && r.item.id == c.tab?.id
         name.font = .systemFont(ofSize: r.kind == .tab ? 13 : 12, weight: r.kind == .group || r.kind == .split || front ? .semibold : r.kind == .tab ? .medium : .regular)
         name.textColor = r.kind == .group || (r.kind == .pane && !front) ? .secondaryLabelColor : .labelColor
@@ -489,7 +502,7 @@ final class SideCell: NSTableCellView {
             needsLayout = true
         }
         close.toolTip = r.kind == .group ? "End the group's sessions" : r.kind == .split ? "End all \(live.count) sessions" : "End session"
-        toolTip = one.map { r.kind == .tab || r.kind == .pane ? "\($0.name)\n\($0.detail)\n\($0.folder)\n\($0.doing.words)" + ($0.context.map { ", context \($0)% full" } ?? "") + ($0.git.isEmpty ? "" : "\n" + $0.git) : nil } ?? nil
+        toolTip = one.map { r.kind == .tab || r.kind == .pane ? "\($0.name)\n\($0.detail)\n" + ($0.hidden ?? false ? "" : "\($0.folder)\n") + $0.doing.words + ($0.context.map { ", context \($0)% full" } ?? "") + ($0.git.isEmpty ? "" : "\n" + $0.git) : nil } ?? nil
         setAccessibilityLabel([title, sub, look.doing == .idle ? "" : look.doing.words].filter { !$0.isEmpty }.joined(separator: ", "))
         if row != r {
             row = r
@@ -603,12 +616,15 @@ private final class SpaceButton: NSView {
         state.frame = NSRect(x: bounds.maxX - 10, y: bounds.maxY - 10, width: 8, height: 8)
     }
 
-    override func mouseDown(with _: NSEvent) { if let space { c.go(space.id) } }
+    override func mouseDown(with e: NSEvent) { if let space, !e.modifierFlags.contains(.control) { c.go(space.id) } }
     override func accessibilityPerformPress() -> Bool {
         if let space { c.go(space.id) }
         return true
     }
-    override func menu(for _: NSEvent) -> NSMenu? { space.map { c.menu(c.spaceCommands($0)) } }
+    override func menu(for _: NSEvent) -> NSMenu? {
+        if let space { c.menuSpace(space) }
+        return nil
+    }
 
     private func mark(_ t: Bool) {
         target = t

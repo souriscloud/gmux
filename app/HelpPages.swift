@@ -16,12 +16,13 @@ extension Help {
                 ("xmark", "End", "⌘W ends the session and asks first if something runs in it. ⌘Q only closes the window."),
             ]),
         ]),
-        Topic(id: "spaces", title: "Spaces & Groups", symbol: "square.stack.3d.up", line: "Work here, private there, each with its look.", also: "profile icon environment variables swipe mute folder arrange", blocks: [
+        Topic(id: "spaces", title: "Spaces & Groups", symbol: "square.stack.3d.up", line: "Work here, private there, each with its look.", also: "private lock blur touch id secure hide profile icon environment variables swipe mute folder arrange", blocks: [
             .points([
-                ("plus.square.on.square", "Spaces", "⇧⌘N makes one, with a name, an icon and a colour. ⌃1 to ⌃9 or a swipe with two fingers over the sidebar goes there."),
-                ("folder", "Groups", "Drag a tab onto another, or write “group name” in ⌘K. A group folds up and can be shown as a split."),
+                ("plus.square.on.square", "Spaces", "⇧⌘N makes one, with a name, an icon and a colour. ⌃1 to ⌃9, ⌃⌥⌘ with ← or →, or a swipe with two fingers over the sidebar goes there."),
+                ("folder", "Groups", "Drag a tab onto another, or write “group name” in ⌘K. A click folds it, and only the tab you are in stays in view. It can be shown as a split as well."),
                 ("hand.draw", "Drag anything", "Tabs up and down, into groups, onto a space icon, or into the terminal to make a split."),
                 ("person.crop.square", "Profile", "A space can have its own folder and environment, such as another account for an agent. New sessions in it get them."),
+                ("lock", "Private tab", "⌘L blurs the tab you are in. Touch ID or your Mac password shows it, and it locks again when you go elsewhere, hide the window or lock the Mac. Its sessions run on. It keeps out eyes, not programs: a command line on this Mac can still read it. “No Longer Private” in ⌘K ends it."),
                 ("bell.slash", "Mute", "A tab, group or space can stay quiet when it finishes, or always."),
             ]),
         ]),
@@ -29,7 +30,7 @@ extension Help {
             .points([
                 ("rectangle.split.2x1", "Split", "⌘D to the right, ⇧⌘D down. “Split With…” in ⌘K takes an agent or a session that is there."),
                 ("arrow.up.left.and.arrow.down.right", "Zoom", "⇧⌘⏎ shows one part alone, and again brings the others back."),
-                ("arrow.left.and.right", "Size", "Drag the divider, use ⌃⌥⌘ and the arrows, or write “size 60” in ⌘K."),
+                ("arrow.left.and.right", "Size", "Drag the divider, use ⌃⌘ and the arrows, or write “size 60” in ⌘K."),
                 ("arrow.left.arrow.right", "Swap", "⇧⌥⌘ and the arrows, or drag a part by its title."),
             ]),
         ]),
@@ -41,7 +42,7 @@ extension Help {
         Topic(id: "waiting", title: "When Agents Need You", symbol: "bell.badge", line: "Nobody waits unseen.", also: "approval question notification next attention menu bar dock small window answer card allow deny", blocks: [
             .points([
                 ("arrow.turn.down.right", "Go there", "⇧⌘U to the next one waiting in this space, ⌥⌘U to one in another space."),
-                ("rectangle.on.rectangle", "The answer card", "When Claude or Codex asks while you are in another app, the question comes down as a card: the command, the change or the plan, and its answers. Click one, or press ⌃⌥A and its number. Esc is for later."),
+                ("rectangle.on.rectangle", "The answer card", "When Claude or Codex asks while you are in another app, the question comes down as a card: the command, the change or the plan, and its answers. Click one, or press ⌃⌥A and its number. Esc is for later. If nobody waits, ⌃⌥A says so."),
                 ("text.cursor", "Say what instead", "Answers that want words, such as “No” or “Type something else”, open a field. ⏎ sends them."),
                 ("terminal", "When a card is not enough", "What cannot be shown whole, and every other agent, opens its terminal in a small window. T on the card does that too, and ⌥⌘⏎ goes to the next one that waits."),
                 ("menubar.rectangle", "Menu bar", "The icon counts who waits, and its menu leads there, with the window closed as well."),
@@ -72,6 +73,7 @@ extension Help {
             .points([
                 ("book", "All of it, for agents", "gmux help agent explains every command. gmux help is the short list."),
                 ("hand.raised", "What waits for you", "Approvals, questions and passwords in other sessions are yours. “Agents may answer for you” in Settings changes that. It keeps honest agents from it; it is no wall."),
+                ("stop.circle", "What they cannot end", "From inside a session nothing ends all sessions, stops gmux or restarts it. “Agents may end everything” in Settings changes that."),
             ]),
             .code("As an MCP server instead", ["claude mcp add -s user gmux -- \(Service.tool.path) mcp", "codex mcp add gmux -- \(Service.tool.path) mcp"]),
         ]),

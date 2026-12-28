@@ -36,7 +36,8 @@ final class Quick: Frame {
     private var space: Space? {
         c.world.layout.space(Controller.defaults.object(forKey: "quick") as? Int) ?? c.world.layout.spaces.first { $0.name == Quick.name && $0.icon == "bolt.fill" }
     }
-    private var sessions: [Int] { space?.sessions ?? [] }
+    /// Not the private ones: those open in the main window only.
+    private var sessions: [Int] { space?.sessions.filter { !c.isPrivate($0) } ?? [] }
     var here: Bool { isVisible }
 
     @objc func toggle() {

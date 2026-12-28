@@ -34,12 +34,13 @@ folder and a profile: variables such as `CLAUDE_CONFIG_DIR` for its sessions.
 | ⌘D, ⇧⌘D | split right, split down |
 | ⌘W, ⇧⌘W, ⌥⌘W | end the session, the whole split, all sessions |
 | ⌘1–9, ⌃1–9 | tab, space |
-| ⌥⌘ arrows, ⌃⌘ ←→ | part of a split, space |
+| ⌥⌘ arrows, ⌃⌥⌘ ←→ | part of a split, space |
 | ⇧⌘U, ⌥⌘U | next one that waits here, in another space |
 | ⇧⌘⏎ | the part in use alone, and back |
-| ⌃⌥⌘ arrows, ⇧⌥⌘ arrows | move the divider, swap with that part |
+| ⌃⌘ arrows, ⇧⌥⌘ arrows | move the divider, swap with that part |
 | ⌃⇧⌘ ↑↓ | move the tab |
 | ⌥⌘⏎ | answer the next one that is blocked, on a card or in a small window, wherever you are |
+| ⌘L | make this tab private, lock or unlock it |
 | ⌃⌥A | in any app: the keyboard to the answer card, or put it away |
 | ⌃⌥T | in any app: the quick terminal, there and gone |
 | ⌘F, ⌘G, ⇧⌘G | find in this terminal; `find text` in ⌘K looks in all |
@@ -79,6 +80,9 @@ What waits for an approval, an answer or a password waits for you: from inside a
 session `gmux` refuses to answer it. *Settings… → Agents may answer for you* allows
 it. That keeps agents honest; it is no wall against a program that means harm, which
 could do as much without gmux.
+
+Nor can what runs in a session end all of them, stop or restart gmux, or quit the app,
+unless *Agents may end everything* is on. So you can work on gmux in gmux.
 
 So that agents know of it by themselves, *Help → Agents Use gmux* (or `gmux skill
 install`) puts a small skill where Claude, Codex, Antigravity and Cursor look for them;

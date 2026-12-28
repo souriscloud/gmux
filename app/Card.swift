@@ -29,6 +29,11 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         var onKey: (NSEvent) -> Bool = { _ in false }
         override var canBecomeKey: Bool { true }
         override func keyDown(with e: NSEvent) { if !onKey(e) { NSSound.beep() } }
+        // Whatever was clicked last, keys are for the answers, unless words are written.
+        override func sendEvent(_ e: NSEvent) {
+            if e.type == .keyDown, !e.modifierFlags.contains(.command), (firstResponder as? NSTextView)?.isEditable != true { return keyDown(with: e) }
+            super.sendEvent(e)
+        }
         override func performKeyEquivalent(with e: NSEvent) -> Bool {
             guard e.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: e) }
             let edit: [String: Selector] = ["a": #selector(NSText.selectAll(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)), "x": #selector(NSText.cut(_:))]
@@ -266,14 +271,22 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// The system-wide shortcut: the keyboard to it, or away again.
     func call() {
+        // What was there to be read may be answered at once.
         if panel.isVisible { return panel.isKeyWindow ? putAway() : take() }
-        if let s = c.blocked().first { c.answer(s.id) } else { NSSound.beep() }
+        if let s = c.asking() { return c.answer(s.id) }
+        let all = c.world.sessions, here = all.first { $0.doing.blocked && c.isSeen($0.id) }
+        if let here { return note.show("“\(here.name)” asks right here", "Its question is in the window in front", c.tint) }
+        guard c.connected else { return note.show("gmux has no connection", "", c.tint) }
+        let kinds: [(String, [Doing])] = [("working", [.working]), ("finished", [.done, .error]), ("idle", [.idle])]
+        let parts: [String] = kinds.compactMap { name, of in
+            let n = all.filter { of.contains($0.doing) }.count
+            return n > 0 ? "\(n) \(name)" : nil
+        }
+        note.show("Nobody needs an answer", parts.joined(separator: "  ·  "), c.tint)
     }
 
-    private func take() {
-        if Controller.test == nil { panel.makeKey() }
-        since = CACurrentMediaTime()
-    }
+    private(set) lazy var note = Note()
+    private func take() { if Controller.test == nil { panel.makeKey() } }
 
     func putAway() {
         if let session, let ask { away[session] = ask.id }
@@ -293,7 +306,7 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         // Asked anew later, the same is news again.
         away = away.filter { c.session($0.key)?.doing.blocked ?? false }
         guard panel.isVisible, let id = session else { return }
-        guard let s = c.session(id), s.doing.blocked else { return next() }
+        guard let s = c.session(id), s.doing.blocked, !c.isPrivate(id) else { return next() }
         count()
         renew()
     }
@@ -322,6 +335,8 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     private func fetch(_ id: Int, tries: Int, always: Bool = false, _ done: @escaping (Ask?) -> Void) {
+        // It comes over everything, for whoever looks.
+        guard !c.isPrivate(id) else { return done(nil) }
         let n = turn
         Service.ask(["do": "ask", "session": String(id)]) { [weak self] r in
             guard let self, always || self.turn == n else { return }
@@ -335,7 +350,8 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     // MARK: what it shows
 
     private func show(_ id: Int, _ a: Ask, keys: Bool) {
-        guard let s = c.session(id) else { return }
+        guard let s = c.session(id), !c.isPrivate(id) else { return }
+        note.away()
         let new = !panel.isVisible, tint = c.world.layout.space(of: c.world.layout.tab(with: id)?.id).flatMap { Tint.color($0.color) } ?? c.tint
         (session, ask, choice, sent) = (id, a, nil, false)
         turn += 1
@@ -510,12 +526,14 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             return true
         }
         if e.keyCode == 53 { putAway(); return true }
-        guard !e.isARepeat, e.modifierFlags.intersection([.control, .option]).isEmpty else { return false }
-        switch k {
+        // The fingers may still be on ⌃⌥ from the shortcut.
+        let held = e.modifierFlags.intersection([.control, .option]), still = held == [.control, .option]
+        guard !e.isARepeat, held.isEmpty || still else { return false }
+        switch still ? "" : k {
         case "t": terminal()
         case "n": next(skip: true)
         default:
-            guard let n = digit(e), n <= ask?.choices.count ?? 0 else { return false }
+            guard let n = digit(e), n > 0, n <= ask?.choices.count ?? 0, ready else { return false }
             choose(n - 1)
         }
         return true
@@ -561,5 +579,60 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         choose(n - 1)
         if let words, choice != nil { send(n - 1, words) }
     }
+    /// A key as it comes from the keyboard, with the text of the question clicked before.
+    func type(_ s: String, _ code: UInt16, _ m: NSEvent.ModifierFlags = []) {
+        panel.makeFirstResponder(text)
+        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: code) { panel.sendEvent(e) }
+    }
     func tooEarly(_ n: Int) { since = CACurrentMediaTime(); choose(n - 1) }
+}
+
+/// A line on glass that goes by itself: a shortcut that finds nothing to do says so.
+final class Note {
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 64), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    private let a = NSTextField(labelWithString: ""), b = NSTextField(labelWithString: ""), light = About.Light()
+    private var turn = 0
+    var words: String { panel.isVisible ? a.stringValue : "" }
+    var number: Int { panel.windowNumber }
+
+    init() {
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.hidesOnDeactivate = false
+        panel.ignoresMouseEvents = true
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.appearance = NSAppearance(named: .darkAqua)
+        a.font = Help.rounded(15, .bold)
+        a.textColor = .white
+        b.font = .systemFont(ofSize: 12.5)
+        b.textColor = Glass.soft
+        for t in [a, b] { t.lineBreakMode = .byTruncatingTail }
+        let all = NSStackView(views: [a, b]), body = NSView()
+        all.orientation = .vertical
+        all.spacing = 2
+        all.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(all)
+        NSLayoutConstraint.activate([all.centerXAnchor.constraint(equalTo: body.centerXAnchor), all.centerYAnchor.constraint(equalTo: body.centerYAnchor), all.widthAnchor.constraint(lessThanOrEqualTo: body.widthAnchor, constant: -32)])
+        panel.contentView = Glass.view(body, NSSize(width: 320, height: 64), radius: 22, light: light)
+    }
+
+    func show(_ t: String, _ s: String, _ tint: NSColor) {
+        (a.stringValue, b.stringValue, b.isHidden) = (t, s, s.isEmpty)
+        light.tone(tint)
+        let area = NSScreen.main?.visibleFrame ?? .zero
+        panel.setFrame(NSRect(x: area.midX - 160, y: area.maxY - 76, width: 320, height: 64), display: true)
+        panel.alphaValue = 1
+        if Controller.test == nil { panel.orderFrontRegardless() } else { panel.orderBack(nil) }
+        Glass.pop(panel.contentView)
+        NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [.announcement: t, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        turn += 1
+        let now = turn
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in if self?.turn == now { self?.away() } }
+    }
+
+    func away() { panel.orderOut(nil) }
 }

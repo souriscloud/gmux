@@ -11,7 +11,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -target arm64-apple-macos26.0 app/*.swift -o "$APP/Contents/MacOS/gmux-app.new" \
   -I "$KIT/Headers" "$KIT/libghostty-internal.a" -lc++ \
   -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore -framework CoreText -framework Carbon \
-  -framework IOSurface -framework UniformTypeIdentifiers -framework GameController -framework Security
+  -framework IOSurface -framework UniformTypeIdentifiers -framework GameController -framework Security -framework LocalAuthentication -framework LocalAuthenticationEmbeddedUI
 mv "$APP/Contents/MacOS/gmux-app.new" "$APP/Contents/MacOS/gmux-app"
 # Replaced, not overwritten: a running service keeps its old copy.
 cp target/release/gmux "$APP/Contents/MacOS/gmux.new"

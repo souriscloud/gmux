@@ -50,6 +50,7 @@ extension Controller {
         ("resume", "Reopen sessions after a restart", "agents in their conversations, shells in their folders"),
         ("carry_on", "Continue interrupted work by itself", "tells agents that were cut off by a restart to go on"),
         ("fresh", "Update Claude in the background", "sessions that wait get the new version, in their conversation"),
+        ("agents_end", stopping, "all sessions, gmux stop and restart, from inside a session; off: only you"),
         ("agents_answer", answering, "approvals, questions and passwords in other sessions; off: only you"),
         ("ssh", "Terminfo over SSH", "installs Ghostty's on a machine when you connect; off: plain xterm there"),
         ("notify", "Notifications", "while gmux is not in front"),
@@ -166,8 +167,8 @@ extension Controller {
         if t.isSplit {
             c += [
                 Command("arrow.up.left.and.arrow.down.right", stage.zoomed ? "Show the Whole Split" : "Zoom This Part", "⇧⌘⏎", also: "full maximize") { self.zoom() },
-                Command("arrow.right.to.line", "Wider", "⌃⌥⌘→", also: "resize bigger") { self.stage.grow(1, 0) }, Command("arrow.left.to.line", "Narrower", "⌃⌥⌘←", also: "resize smaller") { self.stage.grow(-1, 0) },
-                Command("arrow.down.to.line", "Taller", "⌃⌥⌘↓", also: "resize bigger") { self.stage.grow(0, 1) }, Command("arrow.up.to.line", "Shorter", "⌃⌥⌘↑", also: "resize smaller") { self.stage.grow(0, -1) },
+                Command("arrow.right.to.line", "Wider", "⌃⌘→", also: "resize bigger") { self.stage.grow(1, 0) }, Command("arrow.left.to.line", "Narrower", "⌃⌘←", also: "resize smaller") { self.stage.grow(-1, 0) },
+                Command("arrow.down.to.line", "Taller", "⌃⌘↓", also: "resize bigger") { self.stage.grow(0, 1) }, Command("arrow.up.to.line", "Shorter", "⌃⌘↑", also: "resize smaller") { self.stage.grow(0, -1) },
                 Command("arrow.left.arrow.right", "Swap With the Part on the Right", "⇧⌥⌘→", also: "move") { self.swap(1, 0) }, Command("arrow.left.arrow.right", "Swap With the Part on the Left", "⇧⌥⌘←", also: "move") { self.swap(-1, 0) },
                 Command("arrow.up.arrow.down", "Swap With the Part Below", "⇧⌥⌘↓", also: "move") { self.swap(0, 1) }, Command("arrow.up.arrow.down", "Swap With the Part Above", "⇧⌥⌘↑", also: "move") { self.swap(0, -1) },
             ]
@@ -181,7 +182,7 @@ extension Controller {
         let l = world.layout
         guard let space = l.space(of: t.id) else { return [] }
         let group = l.group(of: t.id)
-        var c = [Command("paintpalette", "Tab Colour…", also: "color", page: colours("Colour for this tab", t.color, none: true) { Service.edit("set", ["id": t.id, "color": $0]) })]
+        var c = privateCommands(t) + [Command("paintpalette", "Tab Colour…", also: "color", page: colours("Colour for this tab", t.color, none: true) { Service.edit("set", ["id": t.id, "color": $0]) })]
         c += [
             Command("bell.slash", "Mute Tab…", also: "silence quiet", page: mutePage(t.id, "Tab", t.mute)),
             Command("arrow.up", "Move Tab Up", "⌃⇧⌘↑", also: "reorder") { self.shift(t, -1) }, Command("arrow.down", "Move Tab Down", "⌃⇧⌘↓", also: "reorder") { self.shift(t, 1) },
@@ -353,9 +354,7 @@ extension Controller {
 
     func newSpace() -> Page {
         .ask("Name of the new space", verb: "Create") { name in
-            Service.edit("add_space", ["name": name]) { id in
-                guard let id else { return }
-                self.go(id)
+            self.make(name) { id in
                 self.palette.open(self.icons { Service.edit("set", ["id": id, "icon": $0]) }, over: self.window)
             }
         }
@@ -374,40 +373,12 @@ extension Controller {
         Page.list("Send to space") { [self] in world.layout.spaces.filter { $0.id != from.id }.map { s in Entry(Icon.image(s.icon, 18, Tint.color(s.color) ?? .white), s.name, .run { self.send(i.id, to: s.id) }) } }
     }
 
-    // MARK: menus
-
-    func menu(_ c: [Command]) -> NSMenu {
-        let m = NSMenu()
-        fill(m, c)
-        return m
-    }
-
-    func fill(_ m: NSMenu, _ all: [Command]) {
-        for c in all {
-            let i = NSMenuItem(title: c.title, action: #selector(run(_:)), keyEquivalent: "")
-            i.image = c.icon
-            i.target = self
-            i.representedObject = c
-            m.addItem(i)
-        }
-    }
-
-    @objc private func run(_ i: NSMenuItem) {
-        guard let c = i.representedObject as? Command else { return }
-        switch c.action {
-        case let .toggle(f): f()
-        case .fill: break       // only in the palette
-        case let .run(f): f()
-        case let .page(p): palette.open(p, over: window)
-        }
-    }
-
     // MARK: ending
 
     /// Asks first if a program would be stopped; an idle shell just goes.
     func end(_ ids: [Int]) {
         let all = ids.compactMap(session), busy = all.filter(\.busy)
-        guard !all.isEmpty else { return }
+        guard !all.isEmpty, may(ids) else { return }
         let go = { Service.change(["kill"] + all.map { String($0.id) }) }
         if busy.isEmpty || !world.layout.on("confirm") { return go() }
         let a = NSAlert()
@@ -416,6 +387,7 @@ extension Controller {
             + (all.count == 1 ? (all[0].doing == .working ? ". It is working right now." : ".") : "")
         a.addButton(withTitle: all.count == 1 ? "End Session" : "End \(all.count) Sessions").hasDestructiveAction = true
         a.addButton(withTitle: "Cancel")
+        if all.count > 1, all.count == world.sessions.count { a.window.identifier = Controller.ending }
         // Where the person is: the main window may be behind another app.
         let host: NSWindow = quick.isKeyWindow ? quick : window
         if host.isVisible { a.beginSheetModal(for: host) { if $0 == .alertFirstButtonReturn { go() } } } else {

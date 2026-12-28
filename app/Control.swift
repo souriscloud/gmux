@@ -9,7 +9,31 @@ extension Controller {
     /// Never tapped by a program: these ask the person for a decision that is
     /// about programs.
     static let personal = NSUserInterfaceItemIdentifier("for the person")
-    static let answering = "Agents may answer for you"
+    static let answering = "Agents may answer for you", stopping = "Agents may end everything"
+    /// Of dialogs that end every session: not to be confirmed from inside one.
+    static let ending = NSUserInterfaceItemIdentifier("ends everything")
+    static let notFromHere = "this would end every session, and it comes from one of them; that is for the person. They can allow it in gmux: Settings, " + stopping
+
+    /// Whether these may be ended by whoever asks right now. As `inside` in
+    /// the service, against accidents.
+    func may(_ ids: [Int]) -> Bool {
+        guard inside, !world.layout.on("agents_end"), world.sessions.count > 1, Set(ids).isSuperset(of: world.sessions.map(\.id)) else { return true }
+        refusal = Controller.notFromHere
+        return false
+    }
+
+    private func isInside(_ pid: Int32) -> Bool {
+        let all = Set(world.sessions.map(\.pid))
+        var p = pid
+        for _ in 0..<64 where p > 1 {
+            if all.contains(p) { return true }
+            var i = proc_bsdinfo()
+            let z = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &i, z) == z else { return false }
+            p = Int32(i.pbi_ppid)
+        }
+        return false
+    }
 
     func listen() {
         // One after the other; a program that hangs has a thread of its own.
@@ -67,11 +91,21 @@ extension Controller {
         let len = head[1...].enumerated().reduce(0) { $0 | Int($1.element) << (8 * $1.offset) }
         guard head[0] == 1, len > 0, len < 1 << 20, let body = take(len) else { return }
         let args = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["args"] as? [String] ?? []
+        var peer: pid_t = 0, room = socklen_t(4)
+        getsockopt(c, SOL_LOCAL, LOCAL_PEERPID, &peer, &room)
+        let who = peer
         let done = DispatchSemaphore(value: 0), box = OSAllocatedUnfairLock<Data>(initialState: Data(#"{"value":{"pending":true}}"#.utf8))
         // Not through the main queue: that stands still while a dialog is open.
         RunLoop.main.perform(inModes: [.common]) { [self] in
             let r: [String: Any]
-            do { r = ["value": try control(args)] } catch { r = ["error": (error as? Refused)?.why ?? error.localizedDescription] }
+            let was = inside
+            (inside, refusal) = (isInside(who), nil)
+            defer { inside = was }
+            do {
+                let v = try control(args)
+                if let refusal { throw Refused(refusal) }
+                r = ["value": v]
+            } catch { r = ["error": (error as? Refused)?.why ?? error.localizedDescription] }
             let d = (try? JSONSerialization.data(withJSONObject: r, options: [.sortedKeys])) ?? Data(#"{"error":"no answer"}"#.utf8)
             box.withLock { $0 = d }
             done.signal()
@@ -130,6 +164,7 @@ extension Controller {
             guard let name = first else { return describe(d) }
             if d.identifier == Controller.personal { throw Refused("this one is for the person to answer") }
             guard let b = parts(d).compactMap({ $0 as? NSButton }).first(where: { Controller.plain($0.title) == Controller.plain(name) }) else { throw Refused("it has no button \(name)") }
+            if d.identifier == Controller.ending, inside, !world.layout.on("agents_end"), Controller.plain(name) != "cancel" { throw Refused(Controller.notFromHere) }
             b.performClick(nil)
         case let x: throw Refused("no command \(x); there are state, select, show, hide, space, frame, sidebar, zoom, fullscreen, commands, run and dialog")
         }
@@ -154,6 +189,7 @@ extension Controller {
         ]
         if let s = current { r["space"] = ["id": s.id, "name": s.name] as [String: Any] }
         if let t = tab { r["tab"] = t.id }
+        if stage.locked { r["locked"] = true }
         if let s = focused { r["session"] = s }
         if let s = peek.session, peek.isVisible { r["small_window"] = s }
         if card.isVisible { r["card"] = ["session": card.session ?? 0, "words": card.words] as [String: Any] }
@@ -202,7 +238,7 @@ extension Controller {
             if case .page(let p) = hit.action { page = p; continue }
             guard last else { throw Refused("\(hit.title) has no choices") }
             guard act else { return list([hit]) }
-            if hit.title == Controller.answering { throw Refused("only the person can switch that") }
+            if [Controller.answering, Controller.stopping].contains(hit.title) { throw Refused("only the person can switch that") }
             switch hit.action {
             case .run(let f), .toggle(let f): f()
             case .fill, .page: throw Refused("\(hit.title): \(hit.detail)")

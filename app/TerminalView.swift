@@ -86,7 +86,7 @@ final class TerminalView: NSView, NSTextInputClient {
     override func accessibilityLabel() -> String? { controller.session(session).map { "Terminal, \($0.name)" } ?? "Terminal" }
     /// What is on the screen, only made when something asks for it.
     override func accessibilityValue() -> Any? {
-        guard let surface else { return nil }
+        guard !locked, let surface else { return nil }
         let all = ghostty_selection_s(top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
                                       bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0), rectangle: false)
         var t = ghostty_text_s()
@@ -132,9 +132,13 @@ final class TerminalView: NSView, NSTextInputClient {
         viewDidChangeBackingProperties()
     }
 
-    override var acceptsFirstResponder: Bool { true }
+    /// Under the veil of a private tab: no key, and nothing read out.
+    var locked = false
+    override var acceptsFirstResponder: Bool { !locked }
 
     override func becomeFirstResponder() -> Bool {
+        // Asked directly, AppKit does not look at the above.
+        guard !locked else { return false }
         if let surface { ghostty_surface_set_focus(surface, window?.isKeyWindow ?? false) }
         onFocus()
         return true

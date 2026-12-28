@@ -1918,20 +1918,14 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
 
 /// The session a program was started in, however deep.
 fn inside(conn: &UnixStream) -> Option<u32> {
-    let mut pid = crate::client::owner(conn)?;
+    let pid = crate::client::owner(conn)?;
     let all: Vec<_> = state().sessions.values().map(|s| (s.pid.load(Relaxed), s.id)).collect();
-    for _ in 0..64 {
-        if let Some((_, id)) = all.iter().find(|(p, _)| *p == pid) {
-            return Some(*id);
-        }
-        let mut i: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of_val(&i) as i32;
-        if pid <= 1 || unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut i as *mut _ as _, size) } != size {
-            return None;
-        }
-        pid = i.pbi_ppid as i32;
-    }
-    None
+    crate::client::parents(pid).find_map(|pid| all.iter().find(|(p, _)| *p == pid).map(|(_, id)| *id))
+}
+
+/// See `client::may_stop`.
+fn may_stop(from: Option<u32>) -> Result<(), String> {
+    if from.is_some() && !state().layout.on("agents_end") { Err(crate::client::NOT_FROM_HERE.into()) } else { Ok(()) }
 }
 
 /// Whether text or keys may go to a session now. An answer to an approval, a
@@ -1991,7 +1985,12 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
             }
             Reply { found: Some(found), ..Default::default() }
         }
+        Request::MayStop => {
+            may_stop(from)?;
+            Reply::default()
+        }
         Request::HandOver { exe } => {
+            may_stop(from)?;
             hand_over(exe)?;
             Reply::default()
         }
@@ -2142,6 +2141,11 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
             // A name that is wrong ends nothing. A number may have gone just before.
             let gone = |s: &str| s.parse::<u32>().is_ok() && sessions.len() > 1;
             let all: Vec<_> = sessions.iter().map(|s| find(s)).zip(&sessions).filter(|(r, s)| r.is_ok() || !gone(s)).map(|(r, _)| r).collect::<Result<_, _>>()?;
+            // All there are, whether they were counted out or not.
+            let ids: HashSet<u32> = all.iter().map(|s| s.id).collect();
+            if ids.len() > 1 && state().sessions.keys().all(|id| ids.contains(id)) {
+                may_stop(from)?;
+            }
             all.iter().for_each(|s| s.end());
             Reply::default()
         }
@@ -2151,7 +2155,7 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
         }
         Request::Edit { edit } => {
             if let (Edit::Option { key, on: true }, Some(_)) = (&edit, from) {
-                if key == "agents_answer" {
+                if ["agents_answer", "agents_end"].contains(&key.as_str()) {
                     return Err("only the person can allow that, in gmux under Settings".into());
                 }
             }
@@ -2206,7 +2210,7 @@ fn serve_client(mut conn: UnixStream) -> io::Result<()> {
             }
             Ok(req) => {
                 // Only where it matters who asks.
-                let from = if matches!(req, Request::Send { .. } | Request::Keys { .. } | Request::Answer { .. } | Request::Asks { .. } | Request::Edit { edit: Edit::Option { .. } }) { inside(&conn) } else { None };
+                let from = if matches!(req, Request::Send { .. } | Request::Keys { .. } | Request::Answer { .. } | Request::Asks { .. } | Request::Kill { .. } | Request::MayStop | Request::HandOver { .. } | Request::Edit { edit: Edit::Option { .. } }) { inside(&conn) } else { None };
                 answer(req, from)
             }
         };

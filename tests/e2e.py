@@ -5,6 +5,8 @@ import fcntl, json, os, pty, re, select, signal, statistics, struct, subprocess,
 
 BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../target/release/gmux")
 DIR = tempfile.mkdtemp(prefix="gmux-e2e-", dir="/tmp")
+# In a session of gmux its own programs come first in PATH, and are not the ones to test.
+os.environ["PATH"] = ":".join(p for p in os.environ["PATH"].split(":") if "gmux.app" not in p)
 ENV = {**os.environ, "GMUX_SOCKET": DIR + "/s.sock", "TERM": "xterm-256color"}
 
 

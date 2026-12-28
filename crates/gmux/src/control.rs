@@ -52,11 +52,12 @@ WORK
                                    text; prints the state. Exit code 2: time is up
   gmux resize <session> 200x50     only while no window shows it
   gmux rename <session> <name>
-  gmux kill <session>…             ends sessions
+  gmux kill <session>…             ends sessions; not all of them, see MANNERS
 
 ARRANGE     gmux edit '<json>'; ids are in `gmux spaces --json`
   {\"op\":\"add_space\",\"name\":\"Work\",\"icon\":\"hammer.fill\",\"color\":\"blue\"}     prints its id
   {\"op\":\"set\",\"id\":7,\"name\":\"…\",\"color\":\"#rrggbb\",\"icon\":\"…\",\"folder\":\"…\",\"collapsed\":true,\"mute\":\"done|all|\"}
+  {\"op\":\"set\",\"id\":<tab>,\"private\":true}   blurred in the window until the person unlocks it
   {\"op\":\"env\",\"id\":<space>,\"key\":\"K\",\"value\":\"V\"}        for new sessions in the space
   {\"op\":\"move_space\",\"id\":7,\"to\":0}   {\"op\":\"delete_space\",\"id\":7}
   {\"op\":\"group\",\"tabs\":[1,2],\"name\":\"…\",\"color\":\"…\"}   {\"op\":\"add_group\",\"space\":7,\"name\":\"…\"}   {\"op\":\"ungroup\",\"id\":9}
@@ -86,7 +87,8 @@ OTHER MACHINES
   An agent or shell on a server: gmux new -n web -- ssh -t host, or type ssh into a shell.
 
 THE SERVICE
-  gmux status    gmux refresh    gmux restart --gentle    gmux stop (ends every program)
+  gmux status    gmux refresh
+  gmux restart    gmux stop        not from inside a session, see MANNERS
 
 QUESTIONS
   gmux ask <session>               what Claude or Codex asks there, as JSON: id, kind, what,
@@ -101,6 +103,9 @@ MANNERS
   `key` and `answer` refuse it, and --force does not help you, unless the person has
   switched on \"Agents may answer for you\". Do not look for a way around it: say
   which session waits, and for what.
+- Ending every session, `gmux stop`, `gmux restart` and quitting the app are refused
+  from inside a session: they would end the work of others, and you. The person can
+  switch on \"Agents may end everything\".
 - Rather `gmux wait` than asking again and again.
 ";
 
