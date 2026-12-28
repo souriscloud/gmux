@@ -45,6 +45,12 @@ final class Drop: NSObject, NSDraggingInfo {
 }
 
 /// Started with GMUX_TEST=<name>, in a window that stays in the background.
+/// For pictures: looks as if it was in front, and leaves the Mac to its person.
+final class Posed: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
+}
+
 extension Controller {
     /// Key press to new picture, and how long the main thread is held up.
     func measure() {
@@ -541,6 +547,28 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         at(5.5) { print("shot last", self.stage.locked, self.stage.veil.listens); fflush(stdout) }
     }
 
+    /// For scripts/shots.py, which made the sessions.
+    func tryShots() {
+        func id(_ n: String) -> Int { world.sessions.first { $0.name == n }?.id ?? 0 }
+        let all: [(String, () -> Int, () -> Void)] = [
+            ("ready", { 0 }, { self.select(session: id("checkout")) }), ("1-window", { self.window.windowNumber }, {}),
+            ("2-card", { self.card.number }, { if let s = self.session(id("release")) { self.card.offer(s) {} } }),
+            ("3-palette", { self.palette.window.windowNumber }, { self.card.close(); self.palette.open(self.commandPage(), over: self.window); self.palette.type("split") }),
+            ("4-private", { self.window.windowNumber }, { self.palette.close(); self.select(session: id("payroll")); self.lockTab() }),
+            ("5-menu", { self.menus.number }, { self.select(session: id("checkout")); if let t = self.tab { self.sidebar.poke(t.id) } }),
+            ("quick", { 0 }, { self.menus.close(); self.quick.toggle() }),
+            // Not the shell of whoever takes the pictures.
+            ("shell", { 0 }, { if let q = self.quick.session { Service.run(["send", String(q), "exec /bin/zsh"]) } }),
+            ("6-quick", { self.quick.windowNumber }, { if let q = self.quick.session { Service.run(["send", String(q), "clear; git status -s; git log --oneline"]) } }),
+            ("7-help", { self.manual.number }, { self.quick.leave(); self.manual.open("keys", .keyboard) }),
+            ("last", { 0 }, {}),
+        ]
+        for (i, a) in all.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 2.5, execute: a.2)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 2.5 + 1.8) { print("shot", a.0, a.1()); fflush(stdout) }
+        }
+    }
+
     /// Everything that pops up, for screenshots.
     func tryPop() {
         func made() -> Session? { world.sessions.first { $0.name == "gmux" } }
@@ -624,7 +652,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
     }
 
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "shots": (2, tryShots), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

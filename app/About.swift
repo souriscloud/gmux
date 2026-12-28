@@ -85,7 +85,7 @@ final class About: NSObject, NSWindowDelegate {
 
         service.font = .systemFont(ofSize: 11)
         service.textColor = About.soft
-        let links = NSStackView(views: [link("GitHub", #selector(home)), link("Terminal by Ghostty (MIT)", #selector(ghostty))])
+        let links = NSStackView(views: [link("GitHub", #selector(home)), link("Terminal by Ghostty", #selector(ghostty)), link("Licences", #selector(licences))])
         links.spacing = 14
         let body = NSView()
         light.frame = window.contentLayoutRect
@@ -130,6 +130,7 @@ final class About: NSObject, NSWindowDelegate {
     }
 
     @objc private func home() { c.openHome() }
+    @objc private func licences() { if let f = Bundle.main.url(forResource: "Licences", withExtension: "txt") { NSWorkspace.shared.open(f) } }
     @objc private func ghostty() { NSWorkspace.shared.open(URL(string: "https://ghostty.org")!) }
     @objc private func automatic() { Service.edit("option", ["key": "update", "on": auto.state == .on]) }
     @objc private func check() { c.updater.look() }

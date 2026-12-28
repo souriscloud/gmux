@@ -3,6 +3,12 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.2
+
+- **gmux is public**, as a beta and under the AGPL-3.0: https://github.com/souriscloud/gmux. Problems and wishes are welcome there.
+- **Updates need nothing else any more.** Before, they asked GitHub's own tool for a sign-in.
+- **Licences** of everything built in are in *About gmux*.
+
 ## 0.10.1
 
 - **Private tabs.** ⌘L blurs the tab you are in, and only your finger on Touch ID, or your Mac password, shows it again. It locks by itself when you go to another tab, close or hide the window, or when the Mac sleeps or locks. Its title and messages stay out of the sidebar, ⌘K, notifications and the answer card.

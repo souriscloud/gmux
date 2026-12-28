@@ -1,141 +1,98 @@
 # gmux
 
-A Mac terminal for long-running coding agents. A small background service
-owns every session, so closing, updating or crashing the app stops nothing.
+**A native Mac terminal for coding agents that run for hours.** Claude Code, Codex,
+Cursor and Antigravity side by side, in sessions that go on when the window closes, the
+app updates or something crashes. You see at a glance who works, who is done and who
+waits for you, and answer from whatever app you are in.
+
+![Public beta](https://img.shields.io/badge/public-beta-orange) ![macOS 26](https://img.shields.io/badge/macOS-26%2B-blue) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-success) ![License](https://img.shields.io/badge/license-AGPL--3.0-green)
+
+![Three agents side by side, with spaces, groups and their states in the sidebar](docs/screenshots/1-window.png)
+
+## Install
+
+Download **gmux.dmg** from the [newest release](https://github.com/souriscloud/gmux/releases/latest),
+open it and drag gmux into Applications. It is signed and notarized, and keeps itself up
+to date. It needs macOS 26 on Apple Silicon, and the agents you want to use.
+
+**This is a beta.** It is used every day for real work, but so far by few people and on
+few Macs. Version numbers stay below 1.0, and shortcuts may still move. If something
+breaks, [say so](https://github.com/souriscloud/gmux/issues): what you did, your macOS
+version and the version from *About gmux*.
+
+## What it does
+
+**Sessions that outlive everything but the Mac.** Programs belong to a tiny process of
+their own, not to the window. Close it, update gmux, let it crash: they run on. After a
+reboot, agents reopen in their conversation and shells in their folder.
+
+**Answer from anywhere.** When Claude or Codex asks for something while you are in
+another app, a card comes down with the question and the agent's own answers. Click one,
+or press ⌃⌥A and its number.
+
+![The answer card: Claude asks whether it may run a command](docs/screenshots/2-card.png)
+
+**Everything by keyboard.** ⌘K finds or does anything: `claude ~/shop`, `split codex`,
+`space lab`. Splits, spaces with their own colour and profile, groups, find in all
+sessions.
+
+![The command panel](docs/screenshots/3-palette.png)
+
+**Private tabs.** ⌘L blurs a tab until your finger is on Touch ID. It locks itself when
+you go elsewhere. It keeps out eyes, not programs that run as you.
+
+![A private tab, locked](docs/screenshots/4-private.png)
+
+**A quick terminal.** ⌃⌥T brings a shell down over any app and puts it away again.
+
+![The quick terminal](docs/screenshots/6-quick.png)
+
+**Agents can run it too.** `gmux` is there in every session, with a guide for agents and
+an MCP server. "Start three Claudes for these issues, side by side, and tell me when they
+are done" is something you can ask of the one you talk to. What waits for an approval
+still waits for *you*.
+
+**Light.** Terminals are drawn by [Ghostty](https://ghostty.org)'s engine, unmodified. No
+Electron. On an M-series Mac: about 11 ms from key to picture, 0 % CPU when idle, about
+20 MB for the service with 15 full sessions.
+
+The pictures show made-up sessions. All shortcuts and details: [docs/GUIDE.md](docs/GUIDE.md),
+or *Help* in the app.
+
+## Good to know
+
+- **No account, no telemetry.** gmux itself only asks GitHub for new releases, and that
+  can be switched off. What your agents send is between you and them.
+- **Your agents' settings stay as they are.** What gmux needs is passed when a session
+  starts. A skill for agents is installed only if you click for it.
+- **Idle Claude sessions move to a new Claude version by themselves**, in the same
+  conversation. That can be switched off as well (⌘,).
+- **Any program of yours can reach your sessions**, as with every terminal multiplexer.
+  Refusals towards agents keep honest ones honest; they are no sandbox.
+- **Not related** to the other projects named gmux, or to Ghostty, Anthropic, OpenAI,
+  Cursor or Google.
+
+## Build it yourself
+
+```sh
+scripts/deps.sh                # once: Ghostty 1.4.0 and Zig, into .deps
+scripts/app.sh                 # build/gmux.app (needs Rust, and Xcode with its Metal toolchain)
+tests/all.sh                   # every test, then measurements
+```
 
 | Part | What it is |
 |---|---|
 | `crates/gmux` | Rust: the service, the connector (`gmux attach`) and the command line |
-| `app/` | Swift/AppKit window; terminals are drawn by Ghostty's engine |
-| `.deps/` | Fetched and built by `scripts/deps.sh`: Ghostty 1.4.0 (unmodified) and Zig 0.17.1 |
+| `app/` | Swift/AppKit window |
+| `.deps/` | Ghostty and Zig, fetched and built, not in the repository |
 
-Each visible terminal is a Ghostty surface running `gmux attach`. The service
-follows all output with libghostty-vt, and on attach replays the screen,
-scrollback and modes into the new window.
+A copy built here does not update itself. How it works inside:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Rules, tests and releases, for people and
+agents: [CLAUDE.md](CLAUDE.md). What is open: [docs/TODO.md](docs/TODO.md).
 
-To install it, open `gmux.dmg` from the newest release and drag gmux into
-Applications, or open it right there and it offers to do that itself.
+## Licence
 
-```sh
-scripts/app.sh                 # build/gmux.app (needs Xcode's Metal toolchain)
-tests/all.sh                   # every test, then measurements
-gmux help                      # the bundled command line
-```
+[AGPL-3.0](LICENSE). What is built in, and under which licences:
+[app/Licences.txt](app/Licences.txt).
 
-Spaces hold tabs and groups of tabs; a tab shows one session or a split of
-several. The service keeps the arrangement in `~/.gmux/gmux.layout.json`, so
-spaces and groups return after a restart. A space has a colour, an icon, a
-folder and a profile: variables such as `CLAUDE_CONFIG_DIR` for its sessions.
-
-| Keys | |
-|---|---|
-| ⌘K | search everything, or write it: `claude ~/x`, `split codex x`, `space lab`; `?` lists all |
-| ⌘T | new session: type to find a folder, Tab changes the program |
-| ⌘D, ⇧⌘D | split right, split down |
-| ⌘W, ⇧⌘W, ⌥⌘W | end the session, the whole split, all sessions |
-| ⌘1–9, ⌃1–9 | tab, space |
-| ⌥⌘ arrows, ⌃⌥⌘ ←→ | part of a split, space |
-| ⇧⌘U, ⌥⌘U | next one that waits here, in another space |
-| ⇧⌘⏎ | the part in use alone, and back |
-| ⌃⌘ arrows, ⇧⌥⌘ arrows | move the divider, swap with that part |
-| ⌃⇧⌘ ↑↓ | move the tab |
-| ⌥⌘⏎ | answer the next one that is blocked, on a card or in a small window, wherever you are |
-| ⌘L | make this tab private, lock or unlock it |
-| ⌃⌥A | in any app: the keyboard to the answer card, or put it away |
-| ⌃⌥T | in any app: the quick terminal, there and gone |
-| ⌘F, ⌘G, ⇧⌘G | find in this terminal; `find text` in ⌘K looks in all |
-| ⌘R, ⇧⌘R | name and colour: session, split, group, space (Tab goes from one to the next, ↑↓ colour) |
-| ⌘, | features on and off |
-| ⌘Q | close to the menu bar; sessions run on |
-| ⌥⌘Q | quit completely: programs, background service and app. Opened again, agents and shells come back |
-
-Agents report what they do through OSC 7501, which the service answers and
-follows: working, finished, failed, or waiting for approval, an answer or a
-sign-in. `gmux send` refuses to type into one that waits. Context and limits
-come from Claude's status line (sessions started here get `--settings` for it;
-your own settings and status line stay) and from Codex's session files.
-
-Your programs do not belong to the service either, but to a second, very small one
-(`gmux keep`). So they run on when the service is updated or crashes: the windows
-connect again within a second. Ending both, a reboot or *Stop Service* ends them.
-
-When everything starts again after that, agents
-reopen in the same conversation and shells in the same folder. What runs is
-noted in `~/.gmux/gmux.sessions.json`, without your environment. Any other
-command is not run a second time by itself. Work that was cut off is marked, and
-goes on by itself only if you switch that on. A missing folder, conversation or
-program is said and nothing else is touched; a damaged file of ours is put aside
-as `*.damaged-*` and the last good one is used.
-
-## For agents and scripts
-
-`gmux` is there in every session, and `gmux help agent` explains it to an agent:
-what is in each session and on its screen (`ls`, `screen`, `text`, `events`), work in
-them (`new`, `send`, `key`, `wait`, `resize`, `kill`), spaces, groups and splits
-(`edit`), features (`option`), and the window with all of ⌘K (`app`). So "start
-three Claudes for these issues, side by side, and tell me when they are done" is
-something you can ask of the one you talk to.
-
-What waits for an approval, an answer or a password waits for you: from inside a
-session `gmux` refuses to answer it. *Settings… → Agents may answer for you* allows
-it. That keeps agents honest; it is no wall against a program that means harm, which
-could do as much without gmux.
-
-Nor can what runs in a session end all of them, stop or restart gmux, or quit the app,
-unless *Agents may end everything* is on. So you can work on gmux in gmux.
-
-So that agents know of it by themselves, *Help → Agents Use gmux* (or `gmux skill
-install`) puts a small skill where Claude, Codex, Antigravity and Cursor look for them;
-`gmux skill remove` takes it away.
-
-To have it as a tool rather than a command, in any agent that takes MCP servers:
-
-```sh
-claude mcp add -s user gmux -- /Applications/gmux.app/Contents/MacOS/gmux mcp
-codex mcp add gmux -- /Applications/gmux.app/Contents/MacOS/gmux mcp
-```
-
-## SSH
-
-`ssh` in a session installs Ghostty's terminfo on the other machine the first time, in
-`~/.terminfo` and over the same login, and is plain ssh from then on. Where that does
-not work, the session is `xterm-256color`. An `ssh` function, alias or `SetEnv TERM` of
-your own stays. For `sudo` on a server, once over there:
-`infocmp -x xterm-ghostty | sudo tic -x -o /etc/terminfo -`. *Settings… → Terminfo over
-SSH* switches it off, `gmux ssh --forget` asks all machines anew.
-
-## Updates
-
-The app looks for a newer release every six hours, takes only one signed by the
-same developer, and swaps itself for it: at once while its window is closed,
-otherwise when you say so. *About gmux* shows each step and what is new. Sessions
-run on, and the new version's service takes them over.
-While the repository is private it asks `gh` for access.
-
-When Claude has installed a new version, sessions that wait get it by themselves:
-the old one is asked to stop and the new one opens the conversation, with the
-options and the mode it had. The window shows the old picture until the new one
-is there, and keys pressed meanwhile are passed on. Left alone are sessions in
-use in the last minutes, with a text not sent, a question, something running in
-the background, a start that cannot be repeated for certain, or one like
-`claude; deploy` or `X=1 claude`, where the shell would go on or a variable be lost. `gmux refresh`
-does it at once and says which and why.
-
-Permissions such as microphone or Documents are given to gmux and hold for all
-sessions, whether the app is open or not. Touch ID works for `sudo` as in any
-terminal. While a program asks for a password, other apps cannot listen to the
-keyboard, and `gmux send` refuses.
-
-Each session keeps 50,000 lines to scroll back to; *Settings… → Scrollback* in ⌘K
-changes that for the service and the window. Lines nobody looks at are packed, so a
-full session takes a few megabytes.
-
-Files dropped on a terminal, or copied in Finder and pasted, are written as paths.
-
-The app reads your Ghostty config; of a theme with a light and a dark side it takes
-the dark one. The service listens on `~/.gmux/gmux.sock`
-(`GMUX_SOCKET` for another one), for your user only. Any program of yours can read
-and control the sessions through it.
-
-To work on it: [CLAUDE.md](CLAUDE.md) for rules, tests and releases,
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works inside.
+More apps: [apps.souris.cloud](https://apps.souris.cloud)

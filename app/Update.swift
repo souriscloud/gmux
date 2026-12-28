@@ -98,9 +98,8 @@ final class Updater {
 
     private func fetch() throws -> (version: String, app: URL, notes: String)? {
         guard Updater.released else { throw Problem(errorDescription: "This copy was built here and does not update itself.") }
-        let token = Updater.token()
         let r: Release
-        do { r = try JSONDecoder().decode(Release.self, from: Updater.get(Updater.feed, token, "application/vnd.github+json")) } catch is DecodingError { throw Problem(errorDescription: "The answer from GitHub could not be read.") }
+        do { r = try JSONDecoder().decode(Release.self, from: Updater.get(Updater.feed, "application/vnd.github+json")) } catch is DecodingError { throw Problem(errorDescription: "The answer from GitHub could not be read.") }
         let new = r.tag_name.hasPrefix("v") ? String(r.tag_name.dropFirst()) : r.tag_name
         guard Updater.newer(new, than: DispatchQueue.main.sync { ready?.version } ?? Updater.version) else { return nil }
         guard let a = r.assets.first(where: { $0.name == "gmux.zip" }) else { throw Problem(errorDescription: "Release \(new) has no app in it yet.") }
@@ -113,7 +112,7 @@ final class Updater {
         do {
             let zip = dir.appendingPathComponent("gmux.zip"), app = dir.appendingPathComponent("gmux.app")
             say(.loading(new, 0, a.size ?? 0))
-            try Updater.get(a.url, token, "application/octet-stream") { [self] in say(.loading(new, min($0, a.size ?? $0), a.size ?? 0)) }.write(to: zip)
+            try Updater.get(a.url, "application/octet-stream") { [self] in say(.loading(new, min($0, a.size ?? $0), a.size ?? 0)) }.write(to: zip)
             say(.verifying(new))
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
@@ -145,45 +144,26 @@ final class Updater {
         else { throw Problem(errorDescription: "The download is not signed by the maker of gmux, so it was not used.") }
     }
 
-    /// The releases are private for now: GitHub's own tool knows who may see them.
-    private static func token() -> String? {
-        guard let gh = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first(where: FileManager.default.isExecutableFile) else { return nil }
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(fileURLWithPath: gh)
-        p.arguments = ["auth", "token", "--hostname", "github.com", "--user", "souriscloud"]
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return nil }
-        let d = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        let t = String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return p.terminationStatus == 0 && !t.isEmpty ? t : nil
-    }
-
     private final class Redirect: NSObject, URLSessionTaskDelegate {
-        /// GitHub sends downloads on to another server, which must not get the token.
+        /// GitHub sends downloads on to another server.
         func urlSession(_: URLSession, task: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse, newRequest r: URLRequest, completionHandler go: @escaping (URLRequest?) -> Void) {
-            var r = r
-            if r.url?.host != "api.github.com" { r.setValue(nil, forHTTPHeaderField: "Authorization") }
             go(r.url?.scheme == "https" ? r : nil)
         }
     }
 
-    private static func get(_ url: URL, _ token: String?, _ accept: String, _ progress: ((Int64) -> Void)? = nil) throws -> Data {
+    private static func get(_ url: URL, _ accept: String, _ progress: ((Int64) -> Void)? = nil) throws -> Data {
         if url.isFileURL, Controller.test != nil { return try Data(contentsOf: url) }
         var q = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         q.setValue(accept, forHTTPHeaderField: "Accept")
         q.setValue("gmux", forHTTPHeaderField: "User-Agent")
-        if let token, url.scheme == "https", url.host == "api.github.com" { q.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         let session = URLSession(configuration: .ephemeral, delegate: Redirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let wait = DispatchSemaphore(value: 0)
         var result: Result<Data, Error> = .failure(Problem(errorDescription: "No answer from GitHub."))
         let task = session.dataTask(with: q) { d, r, e in
             let code = (r as? HTTPURLResponse)?.statusCode ?? 0
-            if let e { result = .failure(e) } else if code == 200, let d { result = .success(d) } else if code == 404 || code == 401 {
-                result = .failure(Problem(errorDescription: "The releases cannot be seen from here. They are private: sign in with “gh auth login”."))
+            if let e { result = .failure(e) } else if code == 200, let d { result = .success(d) } else if code == 403 || code == 429 {
+                result = .failure(Problem(errorDescription: "GitHub wants a pause from this network. gmux asks again later."))
             } else { result = .failure(Problem(errorDescription: "GitHub answered with error \(code).")) }
             wait.signal()
         }

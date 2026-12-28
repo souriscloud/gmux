@@ -1,7 +1,10 @@
 [package]
 name = "gmux"
-version = "0.10.1"
+version = "0.10.2"
 edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/souriscloud/gmux"
+publish = false
 
 [dependencies]
 libc = "0.2"

@@ -4,8 +4,7 @@
 
 - Voice control. Not tied to one device or setup when it comes; a session waiting
   for an approval must never be answered by dictated text.
-- A Linux or public version. Mac and private first.
-
+- A Linux version.
 
 ## Decided against
 
@@ -15,6 +14,7 @@
 
 ## Never tried
 
+- A Mac that never saw gmux, its tools or a developer's settings.
 - Days of normal use, sleep and wake, changing displays.
 - Private tabs with a real finger, and the password instead.
 - The answer card and the quick terminal with real key presses and focus, over other

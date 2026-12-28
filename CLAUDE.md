@@ -3,7 +3,7 @@
 A native Mac terminal for long-running coding agents. A Rust service owns the
 sessions and outlives the window; a Swift/AppKit app shows them with Ghostty's
 engine. It has to be extremely fast and light, look like a part of macOS, and
-never lose a session. What it does for its user: [README.md](README.md). How it
+never lose a session. What it does for its user: [README.md](README.md), in detail [docs/GUIDE.md](docs/GUIDE.md). How it
 works inside, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). What is
 open: [docs/TODO.md](docs/TODO.md).
 
@@ -27,6 +27,8 @@ open: [docs/TODO.md](docs/TODO.md).
 - What the keeper understands may only be added to: it lives on through updates
   and has to work with every later service. Keep it small.
 - Ghostty stays unmodified, and no code is copied from other terminals.
+- The repository is public: no names, paths, clients or screens of real work in it, nor
+  in commits. Pictures come from `scripts/shots.py`.
 - Commit, push and release only when asked. No secrets in the repository;
   `.env` is ignored by git.
 
@@ -93,6 +95,8 @@ another service to take over.
 | `app/Service.swift`, `Model.swift` | the app's side of the service |
 | `app/Update.swift`, `Install.swift` | the app replaces itself; installs itself from the disk image |
 | `app/About.swift` | version, updates as they happen, what is new (`CHANGELOG.md`) |
+| `scripts/shots.py` | the pictures for README and website, from made-up sessions |
+| `scripts/licences.py` | `app/Licences.txt`; again when Ghostty or a crate changes |
 | `scripts/dmg.sh`, `dmg-art.swift` | the disk image and its picture |
 | `app/SelfTest.swift` | `GMUX_TEST` modes |
 

@@ -32,7 +32,8 @@ rm "$APP/ti.src"
 [ -f "$TI/78/xterm-256color" ]
 cp CHANGELOG.md "$APP/Contents/Resources/"
 rsync -a --delete shell "$APP/Contents/Resources/"
-cp .deps/ghostty/LICENSE "$APP/Contents/Resources/ghostty-LICENSE.txt"
+cp app/Licences.txt "$APP/Contents/Resources/"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 # SIGN: a Developer ID for a release, nobody for a build to try.
 if [ -n "$SIGN" ]; then set -- --timestamp --options runtime --entitlements app/gmux.entitlements; else set --; fi
 codesign --force --sign "${SIGN:--}" "$@" --identifier cloud.souris.gmux "$APP/Contents/MacOS/gmux"
