@@ -1,0 +1,18 @@
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Ultra
+ ▝▝   ▝▝   /Users/me/shop · /rc
+
+
+❯ Use AskUserQuestion with two questions at once: (1) where to keep the cart,
+  three options with descriptions; (2) multi-select which browsers to support,
+  three options.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Cart storage ✔   Browsers ✔   Submit
+
+  Cart storage:  Server session
+  Browsers:      Chrome
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

@@ -2,48 +2,116 @@ import AppKit
 import GhosttyKit
 import UserNotifications
 
-/// The real terminal of a session that waits, over whatever is on the screen.
-/// Its question is answered with its own keys, so nothing has to be guessed.
-final class Peek: NSPanel, NSWindowDelegate {
-    private let state = StateView(), what = NSTextField(labelWithString: ""), hint = KeyCaps(), light = About.Light()
-    var tint: () -> NSColor = { Help.lilac }
-    private let body = NSView()
+/// A terminal in a window of glass, apart from the main one.
+class Frame: NSPanel, NSWindowDelegate {
+    private let body = NSView(), fill = NSView()
     private var term: TerminalView?
-    private var asked = false, leaving = false
     var session: Int? { term?.session }
-    var onGo: (Int) -> Void = { _ in }
+    var onKey: () -> Void = {}
 
-    init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 820, height: 480), styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: true)
-        titlebarAppearsTransparent = true
-        titleVisibility = .hidden
+    init(_ r: NSRect, _ style: NSWindow.StyleMask) {
+        super.init(contentRect: r, styleMask: style, backing: .buffered, defer: true)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        appearance = NSAppearance(named: .darkAqua)
-        minSize = NSSize(width: 480, height: 260)
-        delegate = self
         isOpaque = false
         backgroundColor = .clear
-        let glass = NSView(), fill = NSView()
-        contentView = Glass.view(glass, NSSize(width: 820, height: 480), radius: 26, light: light)
-        // The terminal lies in the glass like a picture in its frame.
+        hasShadow = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        appearance = NSAppearance(named: .darkAqua)
+        delegate = self
+    }
+
+    override var canBecomeKey: Bool { true }
+
+    /// The terminal lies in the glass like a picture in its frame.
+    func hold(in glass: NSView, top: CGFloat) {
         for v in [fill, body] {
             v.wantsLayer = true
             v.layer?.cornerRadius = 17
             v.layer?.cornerCurve = .continuous
             v.layer?.masksToBounds = true
+            v.translatesAutoresizingMaskIntoConstraints = false
+            glass.addSubview(v)
+            NSLayoutConstraint.activate([v.topAnchor.constraint(equalTo: glass.topAnchor, constant: top), v.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -9), v.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 9), v.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -9)])
         }
         fill.layer?.borderWidth = 1
         fill.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
         fill.layer?.backgroundColor = Ghostty.shared.background.cgColor
+    }
+
+    func mount(_ id: Int) {
+        unmount()
+        contentView?.layoutSubtreeIfNeeded()
+        let t = TerminalView(session: id, scale: backingScaleFactor, size: body.bounds.size)
+        t.frame = body.bounds
+        t.autoresizingMask = [.width, .height]
+        t.onClose = { [weak self, weak t] in if let self, self.term === t { self.lost() } }
+        body.addSubview(t)
+        term = t
+    }
+
+    /// Now that the window is there.
+    func shown() {
+        guard let term else { return }
+        makeFirstResponder(term)
+        term.setVisible(true)
+        term.windowFocus(isKeyWindow)
+    }
+
+    func unmount() {
+        term?.removeFromSuperview()
+        term?.dispose()
+        term = nil
+    }
+
+    func lost() { unmount() }
+    func windowWillClose(_: Notification) { unmount() }
+    func windowDidChangeScreen(_: Notification) { term?.moved() }
+    func windowDidBecomeKey(_: Notification) { focus(true) }
+    func windowDidResignKey(_: Notification) { focus(false) }
+    func focus(_ on: Bool) {
+        onKey()
+        ghostty_app_set_focus(Ghostty.shared.app, on)
+        term?.windowFocus(on)
+    }
+
+    func command(_: String, _: NSEvent) {}
+
+    /// The menu's shortcuts are about the main window: ⌘W there ends a session.
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard e.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: e) }
+        switch e.charactersIgnoringModifiers {
+        case "c": NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+        case "v": NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
+        case let k: command(k ?? "", e)
+        }
+        return true
+    }
+}
+
+/// The real terminal of a session that waits, over whatever is on the screen.
+/// Its question is answered with its own keys, so nothing has to be guessed.
+final class Peek: Frame {
+    private let state = StateView(), what = NSTextField(labelWithString: ""), hint = KeyCaps(), light = About.Light()
+    var tint: () -> NSColor = { Help.lilac }
+    private var asked = false, leaving = false
+    var onGo: (Int) -> Void = { _ in }
+
+    init() {
+        super.init(NSRect(x: 0, y: 0, width: 820, height: 480), [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel])
+        titlebarAppearsTransparent = true
+        titleVisibility = .hidden
+        level = .floating
+        minSize = NSSize(width: 480, height: 260)
+        let glass = NSView()
+        contentView = Glass.view(glass, NSSize(width: 820, height: 480), radius: 26, light: light)
         what.font = Help.rounded(13, .bold)
         what.textColor = .white
         what.lineBreakMode = .byTruncatingTail
         what.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         hint.set("⌘⏎ go there ⌘W close", words: true)
-        for v in [fill, body, state, what, hint] {
+        hold(in: glass, top: 40)
+        for v in [state, what, hint] {
             v.translatesAutoresizingMaskIntoConstraints = false
             glass.addSubview(v)
         }
@@ -52,40 +120,28 @@ final class Peek: NSPanel, NSWindowDelegate {
             state.widthAnchor.constraint(equalToConstant: 16), state.heightAnchor.constraint(equalToConstant: 16),
             what.leadingAnchor.constraint(equalTo: state.trailingAnchor, constant: 8), what.centerYAnchor.constraint(equalTo: state.centerYAnchor),
             hint.leadingAnchor.constraint(greaterThanOrEqualTo: what.trailingAnchor, constant: 12), hint.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -16), hint.centerYAnchor.constraint(equalTo: state.centerYAnchor),
-            body.topAnchor.constraint(equalTo: glass.topAnchor, constant: 40), body.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -9),
-            body.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 9), body.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -9),
-            fill.topAnchor.constraint(equalTo: body.topAnchor), fill.bottomAnchor.constraint(equalTo: body.bottomAnchor), fill.leadingAnchor.constraint(equalTo: body.leadingAnchor), fill.trailingAnchor.constraint(equalTo: body.trailingAnchor),
         ])
         center()
         if Controller.test == nil { setFrameAutosaveName("peek") }
     }
 
-    override var canBecomeKey: Bool { true }
-
     func show(_ s: Session, _ look: StateView.Look) {
         let new = !isVisible
         light.tone(tint())
-        drop()
-        contentView?.layoutSubtreeIfNeeded()
-        let t = TerminalView(session: s.id, scale: backingScaleFactor, size: body.bounds.size)
-        t.frame = body.bounds
-        t.autoresizingMask = [.width, .height]
-        t.onClose = { [weak self, weak t] in if let self, self.term === t { self.close() } }
-        body.addSubview(t)
-        term = t
+        mount(s.id)
         asked = s.doing.blocked
         leaving = false
         update(s, look)
         if Controller.test == nil { makeKeyAndOrderFront(nil) } else { orderBack(nil) }
-        makeFirstResponder(t)
         if new { Glass.pop(contentView) }
-        t.setVisible(true)
-        t.windowFocus(isKeyWindow)
+        shown()
     }
+
+    override func lost() { close() }
 
     /// Once the question is answered there is nothing more to see here.
     func update(_ s: Session?, _ look: StateView.Look) {
-        guard term != nil else { return }
+        guard session != nil else { return }
         guard let s else { return close() }
         state.set(look)
         what.stringValue = "\(s.name)  ·  \(s.detail)"
@@ -95,37 +151,15 @@ final class Peek: NSPanel, NSWindowDelegate {
         }
     }
 
-    private func drop() {
-        term?.removeFromSuperview()
-        term?.dispose()
-        term = nil
-    }
-
-    func windowWillClose(_: Notification) { drop() }
-    func windowDidChangeScreen(_: Notification) { term?.moved() }
-    func windowDidBecomeKey(_: Notification) { focus(true) }
-    func windowDidResignKey(_: Notification) { focus(false) }
-    var onKey: () -> Void = {}
-    private func focus(_ on: Bool) {
-        onKey()
-        ghostty_app_set_focus(Ghostty.shared.app, on)
-        term?.windowFocus(on)
-    }
-
-    /// The menu's shortcuts are about the main window: ⌘W there ends a session.
-    override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard e.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: e) }
-        switch e.charactersIgnoringModifiers {
+    override func command(_ k: String, _: NSEvent) {
+        switch k {
         case "\r": if let id = session {
             close()
             onGo(id)
         }
         case "w", ".": close()
-        case "c": NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
-        case "v": NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
         default: break
         }
-        return true
     }
 }
 
@@ -133,6 +167,8 @@ final class Peek: NSPanel, NSWindowDelegate {
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// What was told of each session: its state and since when.
     private var told: [Int: String]?
+    /// May show it in another way; if it does not, it calls back.
+    var first: (Session, @escaping () -> Void) -> Void = { $1() }
     var onOpen: (Int) -> Void = { _ in }, onAnswer: (Int) -> Void = { _ in }
     private var center: UNUserNotificationCenter? { Controller.test == nil && Bundle.main.bundleIdentifier != nil ? .current() : nil }
 
@@ -156,7 +192,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let new = waiting.filter { was[$0.id] != now[$0.id] }.map(\.id)
         if !new.isEmpty, away() {
             // Many states pass by themselves within a moment.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in for id in new { if away(), let s = still(id), s.attention { post(s) } } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in for id in new { if away(), let s = still(id), s.attention { first(s) { self.post(s) } } } }
         }
         return new
     }

@@ -27,6 +27,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var bar: MenuBar!
     let header = Header()
     private(set) lazy var peek = Peek()
+    private(set) lazy var card = Card(self)
+    private(set) lazy var quick = Quick(self)
+    let keys = Hotkeys()
+    /// Shown in a window of their own.
+    var outside: [Int] { [peek.session, quick.session].compactMap { $0 } }
     let notifier = Notifier()
     let updater = Updater()
     private(set) lazy var info = About(self)
@@ -53,7 +58,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         // ⌃1 to ⌃9 by place: on many keyboards digits need shift, and menus do not find them.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] in self?.digit($0) ?? false ? nil : $0 }
-        stage.elsewhere = { [weak self] in self?.peek.session }
+        stage.elsewhere = { [weak self] in self?.outside ?? [] }
+        keys.onPress = { [weak self] in $0 == .card ? self?.card.call() : self?.quick.toggle() }
+        keys.start()
+        quick.onKey = { [weak self] in self?.guardTyping() }
+        notifier.first = { [weak self] s, other in
+            guard let self else { return }
+            let told = { if self.world.layout.on("notify") { other() } }
+            if self.world.layout.on("cards"), s.doing.blocked { self.card.offer(s, else: told) } else { told() }
+        }
         bar = MenuBar(self)     // before the window: that may become key at once
         Ghostty.shared.onAction = { [weak self] in self?.handle($0) ?? false }
         stage.onFocus = { [weak self] in self?.focus($0) }
@@ -172,8 +185,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mend()
         refresh()
         if let id = peek.session { peek.update(session(id), session(id).map(look) ?? .init()) }
+        quick.renew()
+        card.update()
         // Without a connection nobody has stopped waiting.
-        if connected { notifier.update(wanting(world.sessions).filter { !isSeen($0.id) && $0.id != peek.session }, on: world.layout.on("notify"),
+        if connected { notifier.update(wanting(world.sessions).filter { !isSeen($0.id) && !outside.contains($0.id) }, on: world.layout.on("notify") || world.layout.on("cards"),
                         away: { [weak self] in !(self?.window.isKeyWindow ?? false) }, still: { [weak self] in self?.session($0) }) }
     }
 
@@ -181,7 +196,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// again. If nobody else shows that session now, it comes back here.
     private var mended = 0.0
     private func mend() {
-        func lost() -> Bool { window.isVisible && tab?.sessions.contains { id in stage.pane(id) == nil && peek.session != id && session(id)?.attached == false } ?? false }
+        func lost() -> Bool { window.isVisible && tab?.sessions.contains { id in stage.pane(id) == nil && !outside.contains(id) && session(id)?.attached == false } ?? false }
         guard lost() else { return }
         // Not again and again, should it fail each time.
         let wait = max(0, mended + 1.5 - CACurrentMediaTime())
@@ -196,6 +211,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func show(_ t: Item?, _ focus: Int?, step: Int = 0, asked: Bool = true) {
         // They want it here now.
         if asked, let p = peek.session, t?.sessions.contains(p) ?? false { peek.close() }
+        if asked, let q = quick.session, t?.sessions.contains(q) ?? false { quick.leave() }
         if let t, let s = world.layout.space(of: t.id) {
             spaceID = s.id
             lastTab[s.id] = t.id
@@ -218,7 +234,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// While a password is asked for, no other app may listen to the keyboard.
     private var guarded = false
     private func guardTyping() {
-        let at = peek.isKeyWindow ? peek.session : window.isKeyWindow || Controller.test == "secret" ? focused : nil
+        let at = peek.isKeyWindow ? peek.session : quick.isKeyWindow ? quick.session : window.isKeyWindow || Controller.test == "secret" ? focused : nil
         let on = at.flatMap(session)?.secret ?? false
         guard on != guarded else { return }
         guarded = on
@@ -245,7 +261,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let bare = stage.visible.isEmpty
         empty.stringValue = !connected ? (Service.isStopped ? "The service is stopped\nStart it from the menu bar" : "")
             : tab == nil ? "Nothing in “\(current?.name ?? "gmux")” yet\n⌘T starts a session\n⌘K does everything else"
-            : peek.session.map { tab!.sessions.contains($0) } ?? false ? "Open in the small window" : ""
+            : outside.contains(where: tab!.sessions.contains) ? "Open in the small window" : ""
         empty.isHidden = !bare
         stage.layer?.backgroundColor = bare ? Ghostty.shared.background.cgColor : nil
         guardTyping()
@@ -411,7 +427,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func previousSpace() { stepSpace(-1) }
     @objc func nextHere() { if let s = waiting(here: true).first { select(session: s.id) } else { NSSound.beep() } }
     @objc func nextElsewhere() { if let s = waiting(here: false).first { select(session: s.id) } else { NSSound.beep() } }
-    @objc func answerNext() { if let s = wanting(world.sessions).first(where: { $0.doing.blocked && !isSeen($0.id) && $0.id != peek.session }) { answer(s.id) } else { NSSound.beep() } }
+    @objc func answerNext() { if let s = blocked().first { answer(s.id) } else { NSSound.beep() } }
+    @objc func quickTerminal() { quick.toggle() }
+    @objc func callCard() { card.call() }
+    /// Those that cannot go on without an answer and are not in view.
+    func blocked() -> [Session] { wanting(world.sessions).filter { $0.doing.blocked && !isSeen($0.id) && !outside.contains($0.id) } }
+    /// Its window came, went, or lost the keyboard.
+    func quickChanged() {
+        guardTyping()
+        mend()
+        refresh()
+    }
     @objc func nameIt() { style.open() }
     @objc func nameSpace() { style.open(.space) }
     @objc func find() { stage.find() }
@@ -420,10 +446,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     var hidden = false      // for the self-test: as if behind other windows
 
-    /// Its terminal in a small window of its own, which goes when it is answered.
+    /// What it asks, on a card; or its terminal, if a card cannot say it.
     func answer(_ id: Int) {
-        guard let s = session(id) else { return }
         if stage.focused == id, window.isKeyWindow, !hidden { return }
+        if world.layout.on("cards"), session(id)?.doing.blocked ?? false { card.open(id) } else { look(into: id) }
+    }
+
+    /// The main window lets go of it, as a session shows in one place at a time.
+    func free(_ id: Int) {
+        if peek.session == id { peek.close() }
+        if let p = stage.pane(id) { stage.drop(p) }
+    }
+
+    /// Its terminal in a small window of its own, which goes when it is answered.
+    func look(into id: Int) {
+        guard let s = session(id) else { return }
+        if quick.session == id { quick.leave() }
         // A session shows in one place at a time.
         if let p = stage.pane(id) {
             if stage.visible.contains(p), window.isVisible, window.occlusionState.contains(.visible), !hidden { return present(id) }
@@ -555,7 +593,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidBecomeKey(_: Notification) { keyChanged(true) }
     func windowDidResignKey(_: Notification) { keyChanged(false) }
     private func keyChanged(_ on: Bool) {
-        if on || !(peek.isKeyWindow) { ghostty_app_set_focus(Ghostty.shared.app, on) }
+        if on || !(peek.isKeyWindow || quick.isKeyWindow) { ghostty_app_set_focus(Ghostty.shared.app, on) }
         stage.visible.forEach { $0.term.windowFocus(on) }
         guardTyping()
         if on {
@@ -593,6 +631,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         func arrow(_ k: Int) -> String { String(UnicodeScalar(k)!) }
         let (up, down, left, right) = (arrow(NSUpArrowFunctionKey), arrow(NSDownArrowFunctionKey), arrow(NSLeftArrowFunctionKey), arrow(NSRightArrowFunctionKey))
+        let toCard = item("Keyboard to the Answer Card, or Away", #selector(callCard), "", []), toQuick = item("Quick Terminal", #selector(quickTerminal), "", [])
+        keys.items = [.card: toCard, .quick: toQuick]
         add("gmux", [
             item("About gmux", #selector(about), ""), item("Check for Updates…", #selector(checkForUpdates), ""), .separator(),
             item("Command Palette…", #selector(commands), "k"), item("Settings…", #selector(settings), ","), .separator(), item("Hide gmux", #selector(NSApplication.hide), "h"),
@@ -615,7 +655,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             + ways.enumerated().map { item("Swap \($1.0)", #selector(arrowKey(_:)), $1.1, [.command, .option, .shift], tag: 10 + $0) } + [.separator()]
             + [item("Move Tab Up", #selector(arrowKey(_:)), up, [.command, .control, .shift], tag: 22), item("Move Tab Down", #selector(arrowKey(_:)), down, [.command, .control, .shift], tag: 23)])
         add("Go", [
-            item("Next Waiting Here", #selector(nextHere), "u", [.command, .shift]), item("Next Waiting in Another Space", #selector(nextElsewhere), "u", [.command, .option]), item("Answer in a Small Window", #selector(answerNext), "\r", [.command, .option]), .separator(),
+            item("Next Waiting Here", #selector(nextHere), "u", [.command, .shift]), item("Next Waiting in Another Space", #selector(nextElsewhere), "u", [.command, .option]), item("Answer the Next One Here", #selector(answerNext), "\r", [.command, .option]), toCard, toQuick, .separator(),
             item("Next Tab", #selector(next as () -> Void), "]", [.command, .shift]), item("Previous Tab", #selector(previous), "[", [.command, .shift]), .separator(),
             item("Part to the Left", #selector(paneLeft), left, [.command, .option]), item("Part to the Right", #selector(paneRight), right, [.command, .option]),
             item("Part Above", #selector(paneUp), up, [.command, .option]), item("Part Below", #selector(paneDown), down, [.command, .option]), .separator(),

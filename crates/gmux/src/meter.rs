@@ -162,15 +162,31 @@ pub fn quoted(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
 }
 
+/// The settings file for one start of Claude, if there is something to set.
+pub fn settings(home: &Path, l: &crate::layout::Layout) -> Option<PathBuf> {
+    let (meter, cards) = (l.on("claude_meter"), l.on("cards"));
+    (meter || cards).then(|| claude_settings(home, crate::service::socket_path().parent().unwrap_or("/".as_ref()), meter, cards).ok()).flatten()
+}
+
 /// Settings for one start of Claude: its status line goes through `gmux
-/// meter`, which shows the person's own. Their settings are not touched.
-pub fn claude_settings(home: &Path, dir: &Path) -> io::Result<PathBuf> {
+/// meter`, which shows the person's own, and what it asks for is told to `gmux
+/// asks`, which says nothing back, so it asks as ever. Their settings are not
+/// touched, and their own hooks run too.
+fn claude_settings(home: &Path, dir: &Path, meter: bool, cards: bool) -> io::Result<PathBuf> {
     let theirs = read_json(home.join("settings.json"));
     let mut line = theirs["statusLine"].as_object().cloned().unwrap_or_default();
     line.insert("type".into(), "command".into());
     line.insert("command".into(), format!("{} meter", quoted(&std::env::current_exe()?)).into());
     let (path, new) = (dir.join("claude-settings.json"), dir.join(format!("claude-settings.{}", std::process::id())));
-    fs::write(&new, serde_json::json!({ "statusLine": line }).to_string())?;
+    let mut all = serde_json::Map::new();
+    if meter {
+        all.insert("statusLine".into(), line.into());
+    }
+    if cards {
+        let command = format!("{} asks", quoted(&std::env::current_exe()?));
+        all.insert("hooks".into(), serde_json::json!({ "PermissionRequest": [{ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }] }));
+    }
+    fs::write(&new, Value::Object(all).to_string())?;
     fs::rename(&new, &path)?;
     Ok(path)
 }

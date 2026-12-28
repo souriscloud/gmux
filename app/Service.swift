@@ -176,18 +176,43 @@ final class Service {
     private var broken = false
     private var programs: Set<Int32> = []
 
-    private func follow() {
+    /// Asks over the socket without starting a program; nothing if there is no service.
+    static func ask(_ request: [String: Any], _ done: @escaping ([String: Any]?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var r: [String: Any]?
+            if let fd = open(), let b = try? JSONSerialization.data(withJSONObject: request) {
+                defer { close(fd) }
+                var t = timeval(tv_sec: 8, tv_usec: 0)
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, socklen_t(MemoryLayout<timeval>.size))
+                let frame = [1] + withUnsafeBytes(of: UInt32(b.count).littleEndian, Array.init) + Array(b)
+                if write(fd, frame, frame.count) == frame.count, let head = read(fd, 5), head[0] == 10 {
+                    let n = Int(head[1]) | Int(head[2]) << 8 | Int(head[3]) << 16 | Int(head[4]) << 24
+                    r = read(fd, n).flatMap { try? JSONSerialization.jsonObject(with: Data($0)) } as? [String: Any]
+                }
+            }
+            DispatchQueue.main.async { [r] in done(r) }
+        }
+    }
+
+    private static func open() -> Int32? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        defer { close(fd) }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let path = Array(Service.socketPath.utf8)
-        guard path.count < MemoryLayout.size(ofValue: addr.sun_path) else { return }
+        guard path.count < MemoryLayout.size(ofValue: addr.sun_path) else { close(fd); return nil }
         withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: path) }
         let ok = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard ok == 0 else { return }
+        guard ok == 0 else { close(fd); return nil }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        return fd
+    }
+
+    private func follow() {
+        guard let fd = Service.open() else { return }
+        defer { close(fd) }
         let body = Array(#"{"do":"watch"}"#.utf8)
         let frame: [UInt8] = [1, UInt8(body.count), 0, 0, 0] + body
         guard write(fd, frame, frame.count) == frame.count else { return }
@@ -199,9 +224,9 @@ final class Service {
     private let latest = OSAllocatedUnfairLock<World?>(initialState: nil)
 
     private func next(_ fd: Int32) -> Bool {
-        guard let head = read(fd, 5) else { return false }
+        guard let head = Service.read(fd, 5) else { return false }
         let len = Int(head[1]) | Int(head[2]) << 8 | Int(head[3]) << 16 | Int(head[4]) << 24
-        guard let data = read(fd, len) else { return false }
+        guard let data = Service.read(fd, len) else { return false }
         guard head[0] == 14, let w = Service.world(Data(data)) else { return true }
         let now = Set(w.sessions.map(\.pid))
         if broken, programs.isDisjoint(with: now) { DispatchQueue.main.async { self.onWorld(World()) } }
@@ -248,7 +273,7 @@ final class Service {
         change(["edit", String(decoding: try! JSONSerialization.data(withJSONObject: e), as: UTF8.self)], done)
     }
 
-    private func read(_ fd: Int32, _ count: Int) -> [UInt8]? {
+    private static func read(_ fd: Int32, _ count: Int) -> [UInt8]? {
         var buf = [UInt8](repeating: 0, count: count)
         var got = 0
         while got < count {

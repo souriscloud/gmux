@@ -187,7 +187,22 @@ service replays them. A new terminal stays
 invisible until its picture is complete, which `gmux attach` says with the title
 `gmux:ready`. A terminal that goes by itself is opened again (`mend`) unless
 another window has it. A session is in one place at a time: while it is in the
-small window its tab has a gap, and choosing the tab brings it back.
+small window or the quick terminal its tab has a gap, and choosing the tab brings
+it back.
+
+## Questions of agents
+
+`ask.rs` reads the prompt from the agent's own screen: numbered answers, the
+question, and what it is about. What is longer than the screen comes from Claude's
+`PermissionRequest` hook (`gmux asks`, in the settings file that sessions started
+here get); it prints nothing, so Claude asks as always. A prompt that is cut off
+and has no matching hook, hides characters or looks unusual is no `Ask` at all, and
+the terminal is shown instead: a card must never say less than the prompt.
+
+An answer names the id of its question, a fingerprint of all that was shown. The
+service reads the screen again right before it presses the digit, and takes each
+question once. New Claude or Codex versions may draw differently: save the screen
+into `crates/gmux/tests/asks` and add a test.
 
 Never run a modal alert from a block of the main queue: the list, the menu bar and
 notifications stand still until it is answered. Use `tell`.

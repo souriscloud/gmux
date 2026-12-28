@@ -1,0 +1,24 @@
+  25 25. Line twenty-five
+  26 26. Line twenty-six
+  27 27. Line twenty-seven
+  28 28. Line twenty-eight
+  29 29. Line twenty-nine
+  30 30. Line thirty
+  31 31. Line thirty-one
+  32 32. Line thirty-two
+  33 33. Line thirty-three
+  34 34. Line thirty-four
+  35 35. Line thirty-five
+  36 36. Line thirty-six
+  37 37. Line thirty-seven
+  38 38. Line thirty-eight
+  39 39. Line thirty-nine
+  40 40. Line forty
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create notes.md?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file
+      commands) for this session (shift+tab)
+   3. No
+ ↑ 28 more lines
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

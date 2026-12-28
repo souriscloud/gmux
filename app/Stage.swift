@@ -131,7 +131,7 @@ final class Stage: NSView {
     }
 
     /// The session that is in the small window, if one is.
-    var elsewhere: () -> Int? = { nil }
+    var elsewhere: () -> [Int] = { [] }
     /// A terminal went by itself.
     var onLost: () -> Void = {}
     func pane(_ session: Int?) -> Pane? { panes.first { $0.session == session } }
@@ -149,7 +149,7 @@ final class Stage: NSView {
         let now = turn
         let wasEmpty = !panes.contains { !$0.isHidden && $0.alphaValue == 1 }
         window?.layoutIfNeeded()
-        for id in ids where pane(id) == nil && elsewhere() != id {
+        for id in ids where pane(id) == nil && !elsewhere().contains(id) {
             var size = bounds.size
             item?.root?.rects(bounds, gap: 1, { if $0 == id { size = $1.size } })
             let p = Pane(id, scale: window?.backingScaleFactor ?? 2, size: size)

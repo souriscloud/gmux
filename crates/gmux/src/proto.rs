@@ -67,9 +67,17 @@ pub enum Request {
     Keys { session: String, keys: Vec<String>, #[serde(default)] force: bool },
     /// What is to be seen of it now, with cursor and size.
     Screen { session: String, #[serde(default)] ansi: bool },
+    /// What its agent asks for right now, see `ask.rs`; no value if that
+    /// cannot be told, and its terminal has to be looked at.
+    Ask { session: String },
+    /// The answer to the ask with this `id`, by number, with `text` where it
+    /// takes words. Refused if anything else is asked by now.
+    Answer { session: String, id: String, choice: u8, #[serde(default)] text: String },
     /// Only while no window decides about its size.
     Resize { session: String, size: Size },
     Meter { session: String, meter: Meter },
+    /// Claude is about to ask whether it may use this tool.
+    Asks { session: String, tool: String, input: serde_json::Value },
     Text { session: String },
     /// Asks the programs to end, and after a moment makes them.
     Kill { sessions: Vec<String> },

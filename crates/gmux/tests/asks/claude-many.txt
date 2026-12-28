@@ -1,0 +1,23 @@
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Ultra
+ ▝▝   ▝▝   /Users/me/shop · /rc
+
+
+❯ Use AskUserQuestion with two questions at once: (1) where to keep the cart,
+  three options with descriptions; (2) multi-select which browsers to support,
+  three options.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Cart storage ✔   Browsers   Submit
+
+  Which browsers should the cart support?
+  ❯ 1. [ ] Chrome
+           Google Chrome, the most widely used desktop and Android browser.
+    2. [ ] Firefox
+           Mozilla Firefox, desktop and Android.
+    3. [ ] Safari
+           Apple Safari on macOS and iOS, which has stricter storage limits
+           and privacy rules.
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel

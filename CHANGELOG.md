@@ -3,6 +3,14 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.0
+
+- **Answer from anywhere.** When Claude or Codex asks for something while you are in another app, a glass card comes down with the question: the command, the change in colour or the whole plan, and the agent's own answers. Click one, or press ⌃⌥A and its number.
+- **Nothing by accident.** The card does not take your keyboard, ignores clicks in its first moment, and answers only what is asked right now. What it cannot show whole opens as a terminal instead.
+- **A quick terminal.** ⌃⌥T brings a shell down over any app and puts it away again, while it runs on. ⌘⏎ keeps it as a tab.
+- **Your shortcuts.** Both can be changed or switched off in Settings, and so can the cards.
+- **For scripts.** `gmux ask` says what an agent wants to know, `gmux answer` answers it. Agents themselves may not, unless you allow it.
+
 ## 0.9.0
 
 - **Agents can run all of gmux.** Start, read, type into, wait for and arrange sessions, press any key, and use everything in ⌘K. Tell one to look at `gmux help agent`.

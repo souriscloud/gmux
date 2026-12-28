@@ -1,0 +1,24 @@
+› This is a test of approval prompts, do nothing else and read no files. Step …
+
+✔ You approved codex to run curl -sI https://example.com this time
+    ▸ Ran curl -sI https://example.com
+
+• The curl command was approved and returned HTTP 200. I’m requesting separate
+  approval to run apply_patch and create x-test.txt containing hello.
+
+• Added x-test.txt (+1 -0)
+    1 +hello
+    + Show details
+
+
+  Would you like to make the following edits?
+
+  Description: Apply proposed file edits
+  Destination: /Users/me/shop/x-test.txt
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for these files (a)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

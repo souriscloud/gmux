@@ -1,4 +1,5 @@
 mod agents;
+mod ask;
 mod client;
 mod control;
 mod dirs;
@@ -33,6 +34,8 @@ gmux send <session> [--no-enter] [--force] [--wait] <text>
                                             type into a session; refused while it waits
                                             for an approval or an answer; - reads stdin
 gmux key <session> [--force] <key>…         press keys: ctrl+c up enter shift+tab f5
+gmux ask <session>                          what its agent asks for, as JSON
+gmux answer <session> <id> <number> [text]  answer that, unless something else is asked by now
 gmux wait <session> [--state a,b] [--text t] [--timeout secs]
                                             until it stops working, or as said
 gmux text <session> [--last N]              print its screen and scrollback
@@ -73,15 +76,14 @@ fn login(agent: &str, place: &layout::Place) -> io::Result<Vec<String>> {
     let mut l = client::world()?.layout;
     let mut env: std::collections::BTreeMap<_, _> = std::env::vars().collect();
     env.extend(l.target(place).map(|s| s.env.clone()).unwrap_or_default());
-    let dir = service::socket_path();
-    let settings = (agent == "claude" && l.on("claude_meter")).then(|| meter::claude_settings(&agents::Homes::new(&env).claude, dir.parent().unwrap_or("/".as_ref())).ok()).flatten();
+    let settings = (agent == "claude").then(|| meter::settings(&agents::Homes::new(&env).claude, &l)).flatten();
     agents::command(agent, "", &[], false, settings.as_deref())
 }
 
 fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{m}\n\n{HELP}"));
     let first = args.next();
-    if ["text", "screen", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help"].contains(&first.as_deref().unwrap_or("help")) {
+    if ["text", "screen", "ask", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help"].contains(&first.as_deref().unwrap_or("help")) {
         // `gmux text 3 | head` ends quietly, as everywhere.
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
@@ -211,6 +213,19 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
             let v = client::ask(&Request::Screen { session, ansi: how.as_deref() == Some("--ansi") })?.value.unwrap_or_default();
             if how.as_deref() == Some("--json") { control::print(&v)? } else { println!("{}", v["text"].as_str().unwrap_or("")) }
         }
+        Some("ask") => {
+            let session = args.next().ok_or_else(|| bad("which session?"))?;
+            match client::ask(&Request::Ask { session })?.value {
+                Some(v) => control::print(&v)?,
+                None => return Err(bad("nothing is asked that can be told apart; see `gmux screen`")),
+            }
+        }
+        Some("answer") => {
+            let session = args.next().ok_or_else(|| bad("which session?"))?;
+            let id = args.next().ok_or_else(|| bad("the answer to what? `gmux ask` prints an id"))?;
+            let choice = args.next().and_then(|n| n.parse().ok()).ok_or_else(|| bad("which answer? a number"))?;
+            client::ask(&Request::Answer { session, id, choice, text: args.collect::<Vec<_>>().join(" ") })?;
+        }
         Some("key") => {
             let mut keys: Vec<String> = args.collect();
             let force = keys.iter().take(2).position(|k| k == "--force").map(|i| keys.remove(i)).is_some();
@@ -282,6 +297,15 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
         }
         Some("seen") => drop(client::ask(&Request::Seen { session: args.next().ok_or_else(|| bad("which session?"))? })?),
         // Claude's status line, in sessions started by gmux.
+        // Claude's hook. Whatever happens, it says nothing: Claude then asks.
+        Some("asks") => {
+            let mut b = Vec::new();
+            let _ = io::Read::read_to_end(&mut io::Read::take(io::stdin(), 4 << 20), &mut b);
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap_or_default();
+            if let (Ok(session), Some(tool), Some(_)) = (std::env::var("GMUX_SESSION"), v["tool_name"].as_str(), client::service_pid()) {
+                let _ = client::ask(&Request::Asks { session, tool: tool.into(), input: v["tool_input"].clone() });
+            }
+        }
         Some("meter") => {
             return meter::status_line(|m| {
                 if let (Ok(session), Some(_)) = (std::env::var("GMUX_SESSION"), client::service_pid()) {

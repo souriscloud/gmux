@@ -1,0 +1,24 @@
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Ultra
+ ▝▝   ▝▝   /Users/me/shop · /rc
+
+
+❯ Use AskUserQuestion with two questions at once: (1) where to keep the cart,
+  three options with descriptions; (2) multi-select which browsers to support,
+  three options.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Cart storage   Browsers   Submit
+
+  Where should the shopping cart be kept?
+  ❯ 1. Local storage (Recommended)
+       Saved in the visitor's browser. Survives reloads and closing the tab,
+       needs no backend, but the cart stays on one device and browser.
+    2. Server session
+       Saved on the server against a session or account. Follows the user
+       across devices, but needs backend work and a database or session store.
+    3. URL state
+       Encoded in the page URL. Easy to share and needs no storage, but it is
+       lost if the link is changed, and it is awkward for large carts.
+    4. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

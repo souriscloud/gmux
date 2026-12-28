@@ -4,7 +4,7 @@ extension Help {
     static let catalog: [Topic] = [
         Topic(id: "welcome", title: "Welcome", symbol: "sparkles", line: "A home for long-running coding agents.", also: "start overview intro", blocks: [
             .note("Sessions live in the background. Close the window, update gmux or let it crash: what runs in them goes on. The sidebar shows who works, who is done and who waits for you."),
-            .cards(["sessions", "spaces", "splits", "palette", "waiting", "keys", "ssh", "agents", "background"]),
+            .cards(["sessions", "spaces", "splits", "palette", "waiting", "quick", "keys", "ssh", "agents", "background"]),
         ]),
         Topic(id: "sessions", title: "Sessions", symbol: "terminal", line: "One program, one folder, for as long as you want.", also: "tab start new end rename colour drag folder claude codex cursor antigravity shell", blocks: [
             .steps("Start one", ["Press ⌘T and type a few letters of the folder; the ones you use often come first.", "Choose the program with ⇥: Claude, Codex, Cursor, Antigravity or a shell.", "Press ⏎. With → you look into a folder first."]),
@@ -38,12 +38,22 @@ extension Help {
             .code("Or write it out", ["claude ~/work/shop          start Claude there", "split codex api             start Codex to the right", "go orbit                    switch to a session", "tell api run the tests      type into a session from here", "space Work                  go to a space, or make it", "color pink   rename Shop    for what is open", "find some text              in every session", "set animations              switch a feature"]),
             .button("Show All of Them", "The commands that can be written, in ⌘K itself.") { $0.present(nil); $0.written() },
         ]),
-        Topic(id: "waiting", title: "When Agents Need You", symbol: "bell.badge", line: "Nobody waits unseen.", also: "approval question notification next attention menu bar dock small window", blocks: [
+        Topic(id: "waiting", title: "When Agents Need You", symbol: "bell.badge", line: "Nobody waits unseen.", also: "approval question notification next attention menu bar dock small window answer card allow deny", blocks: [
             .points([
                 ("arrow.turn.down.right", "Go there", "⇧⌘U to the next one waiting in this space, ⌥⌘U to one in another space."),
-                ("rectangle.on.rectangle", "Answer without leaving", "⌥⌘⏎ shows the next one in a small window over what you do."),
+                ("rectangle.on.rectangle", "The answer card", "When Claude or Codex asks while you are in another app, the question comes down as a card: the command, the change or the plan, and its answers. Click one, or press ⌃⌥A and its number. Esc is for later."),
+                ("text.cursor", "Say what instead", "Answers that want words, such as “No” or “Type something else”, open a field. ⏎ sends them."),
+                ("terminal", "When a card is not enough", "What cannot be shown whole, and every other agent, opens its terminal in a small window. T on the card does that too, and ⌥⌘⏎ goes to the next one that waits."),
                 ("menubar.rectangle", "Menu bar", "The icon counts who waits, and its menu leads there, with the window closed as well."),
                 ("app.badge", "Notifications", "Only while gmux is not in front. Every kind of sign can be switched off in Settings (⌘,)."),
+            ]),
+        ]),
+        Topic(id: "quick", title: "Quick Terminal", symbol: "bolt.fill", line: "A shell over any app, and gone again.", also: "hotkey global drop down quake popup shortcut", blocks: [
+            .points([
+                ("keyboard", "⌃⌥T, anywhere", "It comes down in the folder you used last. The same again, or a click elsewhere, puts it away; what runs in it goes on."),
+                ("plus", "More than one", "⌘T opens another, ⌘1 to ⌘9 go between them, ⌘W ends one."),
+                ("arrow.down.right.and.arrow.up.left", "Keep it", "⌘⏎ turns it into an ordinary tab in the space you are in. The others are in the space “Quick”."),
+                ("switch.2", "Another shortcut", "Both shortcuts that work in every app can be changed or switched off in Settings (⌘,)."),
             ]),
         ]),
         Topic(id: "keys", title: "Keyboard Shortcuts", symbol: "keyboard", line: "Hold a modifier and see what the keys do.", also: "keys hotkeys map cheat sheet practice learn list", blocks: []),

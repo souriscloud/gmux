@@ -39,7 +39,9 @@ folder and a profile: variables such as `CLAUDE_CONFIG_DIR` for its sessions.
 | ⇧⌘⏎ | the part in use alone, and back |
 | ⌃⌥⌘ arrows, ⇧⌥⌘ arrows | move the divider, swap with that part |
 | ⌃⇧⌘ ↑↓ | move the tab |
-| ⌥⌘⏎ | answer the next one that is blocked in a small window, wherever you are |
+| ⌥⌘⏎ | answer the next one that is blocked, on a card or in a small window, wherever you are |
+| ⌃⌥A | in any app: the keyboard to the answer card, or put it away |
+| ⌃⌥T | in any app: the quick terminal, there and gone |
 | ⌘F, ⌘G, ⇧⌘G | find in this terminal; `find text` in ⌘K looks in all |
 | ⌘R, ⇧⌘R | name and colour: session, split, group, space (Tab goes from one to the next, ↑↓ colour) |
 | ⌘, | features on and off |

@@ -1,0 +1,24 @@
+
+
+⏺ Printing three long lines to tee to /dev/null, then fetching example.com
+  headers
+  ⎿  $ for i in 1 2 3; do echo "line $i with a long text that goes on and on so
+     that it has to wrap on the screen of eighty columns"; done | tee /dev/null;
+     curl -sI https://example.com | head -1
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Print three long lines to tee to /dev/null, then fetch example.com headers
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ for i in 1 2 3; do echo "line $i with a long text that goes on and on so
+ │  that it has to wrap on the screen of eighty columns"; done | tee /dev/null;
+ │  curl -sI https://example.com | head -1
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ A variable in this command can't be checked before it runs
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto mode · auto mode handles these prompts for you
+   3. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

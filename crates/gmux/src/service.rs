@@ -81,6 +81,10 @@ struct Session {
     git: Mutex<(String, u32)>,
     secret: AtomicBool,
     meter: Mutex<Meter>,
+    /// What Claude wanted to do lately, see `ask.rs`.
+    told: Mutex<Vec<crate::ask::Told>>,
+    /// What was answered last: its question stays on the screen for a moment.
+    replied: Mutex<Option<(String, Instant)>>,
     hold: bool,
     /// Of the agent, for the next start.
     options: Mutex<Vec<String>>,
@@ -392,7 +396,7 @@ fn reopen(s: Saved, nth: usize) -> Result<(), String> {
     }
     let l = state().layout.clone();
     let carry_on = known && s.working && l.on("carry_on");
-    let settings = (s.agent == "claude" && l.on("claude_meter")).then(|| meter::claude_settings(&homes.claude, socket_path().parent().unwrap_or("/".as_ref())).ok()).flatten();
+    let settings = (s.agent == "claude").then(|| meter::settings(&homes.claude, &l)).flatten();
     let conversation = if known { s.conversation.clone() } else { String::new() };
     let past = fresh::transcript(&homes.claude, &conversation).filter(|_| s.agent == "claude").map(|f| fresh::past(&f, "")).unwrap_or_default();
     let options = fresh::adjusted(&s.options, &past, &Meter::default()).unwrap_or_else(|| s.options.clone());
@@ -1346,6 +1350,17 @@ impl Session {
         }
     }
 
+    /// What its agent wants to know, if it can be shown whole.
+    fn asked(&self) -> Option<crate::ask::Ask> {
+        let i = self.info();
+        let state = self.face.get().now.state;
+        if !state.blocked() || i.agent.is_empty() || i.secret {
+            return None;
+        }
+        let screen = self.screen.guard().vt.screen();
+        crate::ask::read(&screen, &i.agent, state == Doing::Question, &self.told.guard())
+    }
+
     fn claude(&self) -> Option<(i32, fresh::Note)> {
         let front = unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
         agents::group(front).into_iter().filter(|p| process_name(*p).is_some_and(|n| agent(&n) == "claude")).find_map(|p| Some((p, fresh::note(&self.homes, p)?)))
@@ -1406,8 +1421,8 @@ impl Session {
         let Some(options) = arguments(pid).and_then(|a| fresh::options(&a)).map(without_ours).and_then(|o| fresh::adjusted(&o, &past, &self.meter.guard())) else {
             return not("it was started in a way that cannot be repeated for certain");
         };
-        let meter = state().layout.on("claude_meter");
-        let settings = meter.then(|| meter::claude_settings(&self.homes.claude, socket_path().parent().unwrap_or("/".as_ref())).ok()).flatten();
+        let l = state().layout.clone();
+        let settings = meter::settings(&self.homes.claude, &l);
         if !self.alone.load(Relaxed) {
             return not("what it was started with may do something else when it ends");
         }
@@ -1795,6 +1810,8 @@ fn session(id: u32, h: Held, pty: File, pid: i32, flags: Arc<Flags>, vt: Termina
         git: Mutex::default(),
         secret: AtomicBool::new(false),
         meter: Mutex::new(h.meter),
+        told: Mutex::default(),
+        replied: Mutex::default(),
         hold: h.hold,
         options: Mutex::new(h.options),
         partial: AtomicBool::new(h.partial),
@@ -1985,6 +2002,20 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
             Reply::default()
         }
         Request::List => Reply { sessions: Some(world().sessions), ..Default::default() },
+        Request::Asks { session, tool, input } => {
+            let s = find(&session)?;
+            // About itself only, and nothing that no one could read anyway.
+            if from.is_some_and(|f| f != s.id) || input.to_string().len() > 200_000 {
+                return Ok(Reply::default());
+            }
+            let mut t = s.told.guard();
+            // Its helpers can ask for something at the same time.
+            if t.len() > 5 {
+                t.remove(0);
+            }
+            t.push((tool, input));
+            Reply::default()
+        }
         Request::Meter { session, meter } => {
             find(&session)?.measured("claude", meter);
             Reply::default()
@@ -2052,6 +2083,47 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
             let mut v = x.vt.view();
             v["text"] = if ansi { x.vt.colored() } else { x.vt.screen() }.into();
             Reply { value: Some(v), ..Default::default() }
+        }
+        Request::Ask { session } => Reply { value: find(&session)?.asked().map(|a| serde_json::json!(a)), ..Default::default() },
+        Request::Answer { session, id, choice, text } => {
+            let s = find(&session)?;
+            let gone = || format!("{} asks for something else by now", s.name.get());
+            let a = s.asked().filter(|a| a.id == id).ok_or_else(gone)?;
+            let c = a.choices.get((choice as usize).wrapping_sub(1)).ok_or("there is no such answer")?;
+            let put = |b: &[u8]| -> Result<(), String> {
+                may_type(&s, b, true, from)?;
+                let _gate = gate();
+                pipe::put(s.pty.as_raw_fd(), b, None, Some(Instant::now() + Duration::from_secs(5))).map_err(|e| e.to_string())
+            };
+            may_type(&s, b"", true, from)?;
+            {
+                // One at a time, and each question once.
+                let mut last = s.replied.guard();
+                if last.as_ref().is_some_and(|(i, t)| *i == id && t.elapsed() < Duration::from_millis(1500)) {
+                    return Err(format!("{} has that answer already", s.name.get()));
+                }
+                // The last look, right before the key.
+                if s.asked().is_none_or(|a| a.id != id) {
+                    return Err(gone());
+                }
+                put(choice.to_string().as_bytes())?;
+                *last = Some((id, Instant::now()));
+            }
+            let text: String = text.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            if c.text && !text.is_empty() {
+                // Its field for words is there in a moment; or it asks for the
+                // next thing, which these words are not for.
+                std::thread::sleep(Duration::from_millis(400));
+                let next = s.asked();
+                if next.is_some_and(|n| n.what != a.what || n.question != a.question) || s.asks_secret() {
+                    return Err(format!("{} was told, but asks for the next thing already, so your words were not sent", s.name.get()));
+                }
+                let b = if s.screen.guard().vt.bracketed_paste() { format!("\x1b[200~{text}\x1b[201~") } else { text };
+                put(b.as_bytes())?;
+                std::thread::sleep(Duration::from_millis(150));
+                put(b"\r")?;
+            }
+            Reply::default()
         }
         Request::Resize { session, size } => {
             let s = find(&session)?;
@@ -2134,7 +2206,7 @@ fn serve_client(mut conn: UnixStream) -> io::Result<()> {
             }
             Ok(req) => {
                 // Only where it matters who asks.
-                let from = if matches!(req, Request::Send { .. } | Request::Keys { .. } | Request::Edit { edit: Edit::Option { .. } }) { inside(&conn) } else { None };
+                let from = if matches!(req, Request::Send { .. } | Request::Keys { .. } | Request::Answer { .. } | Request::Asks { .. } | Request::Edit { edit: Edit::Option { .. } }) { inside(&conn) } else { None };
                 answer(req, from)
             }
         };

@@ -38,7 +38,8 @@ extension Controller {
         let cut = world.sessions.filter { $0.message == Session.interrupted && $0.kind != .shell }
         return [Command("bell.badge", "Next Waiting Here", "⇧⌘U", also: "attention approval jump") { self.nextHere() },
          Command("bell.and.waves.left.and.right", "Next Waiting in Another Space", "⌥⌘U", also: "attention approval jump elsewhere") { self.nextElsewhere() },
-         Command("rectangle.on.rectangle", "Answer the Next One Here", "⌥⌘⏎", also: "approval question peek small window") { self.answerNext() },
+         Command("rectangle.on.rectangle", "Answer the Next One Here", "⌥⌘⏎", also: "approval question peek small window card") { self.answerNext() },
+         Command("bolt.fill", "Quick Terminal", keys.name(.quick), also: "drop down popup hotkey quake global") { self.quickTerminal() },
          Command("magnifyingglass", "Find in This Terminal…", "⌘F", also: "search text") { self.find() }]
             + (cut.isEmpty ? [] : [Command("play.circle", cut.count == 1 ? "Continue Interrupted Work in “\(cut[0].name)”" : "Continue Interrupted Work in \(cut.count) Sessions", also: "resume restart carry on") { self.carryOn(cut) }])
     }
@@ -52,6 +53,7 @@ extension Controller {
         ("agents_answer", answering, "approvals, questions and passwords in other sessions; off: only you"),
         ("ssh", "Terminfo over SSH", "installs Ghostty's on a machine when you connect; off: plain xterm there"),
         ("notify", "Notifications", "while gmux is not in front"),
+        ("cards", "Answer cards", "what an agent asks, over any app; off: a notification"),
         ("git", "Branch and changed files", "in the title and in splits"),
         ("update", "Update by itself", "at once while the window is closed, otherwise when you say so"),
         ("finished", "Finished work calls for you", "off: only approvals, questions and errors do"),
@@ -75,6 +77,24 @@ extension Controller {
         }
     }
 
+    /// The two shortcuts that work in every app.
+    func shortcutEntries() -> [Entry] {
+        [(Hotkeys.Which.card, "Shortcut for the Answer Card"), (.quick, "Shortcut for the Quick Terminal")].map { w, t in
+            let now = keys.key(w), i = NSImage(systemSymbolName: "keyboard", accessibilityDescription: nil)
+            let page = Page.list(t) { [self] in
+                Hotkeys.choices[w]!.map { k in Entry(NSImage(systemSymbolName: k == now ? "checkmark.circle.fill" : "circle", accessibilityDescription: nil), k.name, k == now ? "now" : "", .run { self.setShortcut(w, k) }) }
+                    + [Entry(NSImage(systemSymbolName: now == nil ? "checkmark.circle.fill" : "circle", accessibilityDescription: nil), "None", now == nil ? "now" : "", .run { self.setShortcut(w, nil) })]
+            }
+            return Entry(i, t, now?.name ?? "none", also: "hotkey global keyboard settings", .page(page))
+        }
+    }
+
+    private func setShortcut(_ w: Hotkeys.Which, _ k: Hotkeys.Key?) {
+        if let k, keys.key(w == .card ? .quick : .card) == k { return tell("That one is in use", "\(k.name) is the other shortcut already.") }
+        keys.set(w, k)
+        if let k, keys.taken.contains(w.rawValue) { tell("\(k.name) belongs to another app", "macOS did not give it to gmux. Choose another one in Settings.") }
+    }
+
     /// How much there is to scroll back to.
     func historyPage() -> Page {
         Page("Lines to Keep, or a Number") { [self] q in
@@ -92,7 +112,7 @@ extension Controller {
     func settingsPage() -> Page {
         let p = Page("Settings") { [self] in
             let i = NSImage(systemSymbolName: "arrow.up.and.down.text.horizontal", accessibilityDescription: nil)
-            return Entry.filter($0, options() + [Entry(i, "Scrollback", "\(world.layout.lines.formatted()) lines", also: "history length lines buffer settings", .page(historyPage()))])
+            return Entry.filter($0, options() + [Entry(i, "Scrollback", "\(world.layout.lines.formatted()) lines", also: "history length lines buffer settings", .page(historyPage()))] + shortcutEntries())
         }
         p.hint = "⏎ on or off"
         return p
@@ -396,7 +416,9 @@ extension Controller {
             + (all.count == 1 ? (all[0].doing == .working ? ". It is working right now." : ".") : "")
         a.addButton(withTitle: all.count == 1 ? "End Session" : "End \(all.count) Sessions").hasDestructiveAction = true
         a.addButton(withTitle: "Cancel")
-        if window.isVisible { a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { go() } } } else {
+        // Where the person is: the main window may be behind another app.
+        let host: NSWindow = quick.isKeyWindow ? quick : window
+        if host.isVisible { a.beginSheetModal(for: host) { if $0 == .alertFirstButtonReturn { go() } } } else {
             NSApp.activate()
             if a.runModal() == .alertFirstButtonReturn { go() }
         }

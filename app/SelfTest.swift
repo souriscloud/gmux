@@ -288,12 +288,12 @@ extension Controller {
         check("small window", "orbit", { self.select(session: n("web")); tell("orbit", "blocked:kind=permission:msg=QXBwbHk/"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { key("\r", [.command, .option]) } }, { self.peek.isVisible ? self.peek.session.flatMap { self.session($0)?.name } ?? "-" : "-" })
         check("shows its terminal", "true", {}, { [self] in String(session(n("orbit"))?.attached ?? false) })
         check("command W there", "2 false", { _ = self.peek.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!) }, { [self] in "\(["orbit", "web"].filter { session(n($0)) != nil }.count) \(peek.isVisible)" })
-        check("goes once answered", "true false", { self.answer(n("orbit")); let was = self.peek.isVisible; mark = was ? 1 : 0; tell("orbit", "working") }, { [self] in "\(mark == 1) \(peek.isVisible)" })
+        check("goes once answered", "true false", { self.look(into: n("orbit")); let was = self.peek.isVisible; mark = was ? 1 : 0; tell("orbit", "working") }, { [self] in "\(mark == 1) \(peek.isVisible)" })
         // The same for the session that is in the tab here.
-        check("small window, same tab", "true orbit", { self.select(session: n("orbit")); tell("orbit", "blocked:kind=permission:msg=QXBwbHk/"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.hidden = true; self.answer(n("orbit")); self.hidden = false } }, { [self] in "\(stage.pane(n("orbit")) == nil && session(n("orbit"))?.attached == true) \(peek.session.flatMap { session($0)?.name } ?? "-")" })
+        check("small window, same tab", "true orbit", { self.select(session: n("orbit")); tell("orbit", "blocked:kind=permission:msg=QXBwbHk/"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.hidden = true; self.look(into: n("orbit")); self.hidden = false } }, { [self] in "\(stage.pane(n("orbit")) == nil && session(n("orbit"))?.attached == true) \(peek.session.flatMap { session($0)?.name } ?? "-")" })
         check("stays there", "true orbit", { Service.change(["rename", String(n("notes")), "notes"]); Service.edit("set", ["id": self.tab!.id, "name": "x"]); Service.edit("set", ["id": self.tab!.id, "name": ""]) }, { [self] in "\(stage.pane(n("orbit")) == nil && session(n("orbit"))?.attached == true) \(peek.session.flatMap { session($0)?.name } ?? "-")" })
         check("and comes back", "true", { self.peek.close() }, { [self] in String(stage.pane(n("orbit")) != nil && session(n("orbit"))?.attached == true) })
-        check("chosen here closes it", "true false", { self.hidden = true; self.answer(n("orbit")); self.hidden = false; self.select(session: n("orbit")) }, { [self] in "\(stage.pane(n("orbit")) != nil) \(peek.isVisible)" })
+        check("chosen here closes it", "true false", { self.hidden = true; self.look(into: n("orbit")); self.hidden = false; self.select(session: n("orbit")) }, { [self] in "\(stage.pane(n("orbit")) != nil) \(peek.isVisible)" })
         // A list that arrives late does not move what was chosen.
         check("choice stays", "true", { self.palette.open(self.commandPage(), over: self.window); self.palette.down(3); mark = Double(self.palette.chosen); self.palette.reload(keep: true) }, { [self] in String(palette.chosen == Int(mark) && mark == 3) })
         check("files as paths", "/tmp/a\\ b\\'c /tmp/d", { self.palette.close() }, {
@@ -348,7 +348,7 @@ extension Controller {
         check("shortcuts as a keyboard", "keys keyboard", { self.manual.open("keys", .keyboard) }, { self.manual.words })
         func press(_ code: UInt16, _ c: String, _ m: NSEvent.ModifierFlags) { if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: 0, context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code) { _ = self.manual.key(e) } }
         check("a key says what it does", "⌘ ⏎   is free", { press(36, "\r", .command) }, { self.manual.said })
-        check("and with others", "⌥ ⌘ ⏎   Answer in a Small Window", { press(36, "\r", [.command, .option]) }, { self.manual.said })
+        check("and with others", "⌥ ⌘ ⏎   Answer the Next One Here", { press(36, "\r", [.command, .option]) }, { self.manual.said })
         check("no two shortcuts are the same", "", {}, { let a = Shortcut.all().map { $0.caps.joined() }; return Set(a.filter { k in a.filter { $0 == k }.count > 1 }).sorted().joined(separator: " ") })
         check("shortcuts in \u{2318}K are those of the menus", "", {}, { [self] in
             func flat(_ s: String) -> String { String(s.sorted()) }
@@ -376,6 +376,26 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         check("service crashed", "all there", { swap { kill(pid, SIGKILL) } }, swapped)
         check("said so", "true", {}, { [self] in String((world.problems ?? []).contains { $0.contains("stopped unexpectedly") }) })
         check("dismissed too", "0", { Service.change(["dismiss"]) }, { [self] in String(world.problems?.count ?? 0) })
+        // What Claude asks, on a card.
+        let asks = { (k: String) in Service.run(["send", String(n("gmux")), "--force", Controller.prompt(k)]) }
+        let shown = { [self] in card.isVisible ? "\(card.ask?.kind ?? "-") \(card.ask?.choices.count ?? 0)" : "none" }
+        check("a card", "command 3", { self.select(session: n("notes")); asks("command"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if let s = self.session(n("gmux")) { self.card.offer(s) { print("    no card") } } } }, shown)
+        check("not by a stray click", "npm publish --access public", { self.card.tooEarly(1) }, { [self] in card.isVisible && !card.answered ? card.ask?.what ?? "-" : "sent" })
+        check("something else is asked", "question 4", { asks("question") }, shown)
+        check("wants words", "true", { self.card.press(4) }, { [self] in String(card.writing) })
+        check("its next question", "command 3", { asks("command") }, shown)
+        check("an answer goes out", "true", { self.card.press(1) }, { [self] in String(card.answered) })
+        check("and goes to the agent", "none", { tell("gmux", "working") }, shown)
+        check("asked once more", "command 3", { asks("command"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.card.open(n("gmux")) } }, shown)
+        check("answered in its terminal", "none", { tell("gmux", "idle") }, shown)
+        check("put away stays away", "none", { asks("command"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.card.open(n("gmux")); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.card.putAway(); if let s = self.session(n("gmux")) { self.card.offer(s) { print("    told") } } } } }, shown)
+        check("the same later is news", "command 3", { tell("gmux", "idle"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { asks("command"); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if let s = self.session(n("gmux")) { self.card.offer(s) {} } } } }, shown)
+        check("over", "none", { tell("gmux", "idle") }, shown)
+        check("quick terminal", "true Quick", { self.keys.pretend(.quick) }, { [self] in "\(quick.isVisible) \(world.layout.space(of: world.layout.tab(with: quick.session)?.id)?.name ?? "-")" })
+        var fast = 0
+        check("put away, and it goes on", "false true", { fast = self.quick.session ?? 0; self.quick.toggle() }, { [self] in "\(quick.isVisible) \(session(fast) != nil)" })
+        check("the same again", "true", { self.quick.toggle() }, { [self] in String(quick.session == fast) })
+        check("kept as a tab", "Home false", { self.go(self.world.layout.spaces[0].id); self.quick.keep() }, { [self] in "\(world.layout.space(of: world.layout.tab(with: fast)?.id)?.name ?? "-") \(quick.isVisible)" })
         check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group(of: tab("gmux"))!.id, "collapsed": true]) }, { String(self.sidebar.line(tab("gmux"))) })
         var i = 0
         func go() {
@@ -464,16 +484,32 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         }
     }
 
+    /// What Claude has on its screen when it asks, for a made-up one.
+    static func prompt(_ kind: String) -> String {
+        let line = String(repeating: "─", count: 60), dots = String(repeating: "╌", count: 60)
+        let (state, l): (String, [String]) = switch kind {
+        case "question": ("question:msg=\(Data("Where should the cart be kept?".utf8).base64EncodedString())", [line, "", "  Where should the cart be kept between visits?", "", "  ❯ 1. In the browser", "       Quick, but every device has its own", "    2. On the account", "       Needs a login, and is there everywhere", "    3. Both, joined at login", "       The most work", "    4. Type something else", "", "  enter to select"])
+        case "change": ("permission:msg=\(Data("Update: limits.ts".utf8).base64EncodedString())", [line, " Edit file", " src/limits.ts", dots, " 1  export const limits = {", " 2 -  perMinute: 60,", " 2 +  perMinute: 120,", " 3 +  burst: 20,", " 4  }", dots, " Do you want to make this edit to limits.ts?", " ❯ 1. Yes", "   2. Yes, and switch to accept edits for this session (shift+tab)", "   3. No", "", " esc to cancel"])
+        default: ("permission:msg=\(Data("Bash: npm publish".utf8).base64EncodedString())", [line, " Bash command", " Publish version 2.4.0", dots, " npm publish --access public", dots, " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don’t ask again for: npm publish", "   3. No", "", " esc to cancel"])
+        }
+        return "\\033[2J\\033[H" + l.joined(separator: "\\r\\n") + "\\033]7501;state=blocked:kind=\(state)\\007"
+    }
+
     /// Everything that pops up, for screenshots.
     func tryPop() {
+        func made() -> Session? { world.sessions.first { $0.name == "gmux" } }
+        func ask(_ k: String) { if let s = made() { DispatchQueue.global().async { Service.run(["send", String(s.id), "--force", Controller.prompt(k)]) } } }
+        func wait(_ f: @escaping (Session) -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if let s = made() { f(s) } } }
         let all: [(String, () -> Void)] = [
             ("palette", { self.palette.open(self.commandPage(), over: self.window) }), ("typed", { self.palette.type("split") }), ("picker", { self.palette.open(self.newPage(), over: self.window) }),
             ("settings", { self.palette.open(self.settingsPage(), over: self.window) }), ("pink", { self.palette.close(); if let s = self.current { Service.edit("set", ["id": s.id, "color": "pink"]) } }), ("again", { self.palette.open(self.commandPage(), over: self.window) }),
             ("name", { self.palette.close(); self.style.open(); if let s = self.world.sessions.first(where: { $0.name == "orbit" }) { Service.run(["send", String(s.id), "--force", "\\033]7501;state=blocked:kind=permission:msg=QmFzaDogbnBtIHB1Ymxpc2ggLS1hY2Nlc3MgcHVibGlj\\007Bash: npm publish --access public\\n\\n  1. Yes\\n  2. No"]) } }), ("peek", { self.style.press(#selector(NSResponder.cancelOperation(_:))); self.answerNext() }), ("find", { self.peek.close(); self.find(); self.stage.find("a") }),
+            ("card", { self.stage.search.close(); ask("command"); wait { self.card.offer($0) {} } }), ("change", { ask("change") }), ("question", { ask("question") }), ("words", { self.card.press(4) }),
+            ("quick", { self.card.close(); self.quick.toggle() }), ("last", {}),
         ]
         for (i, a) in all.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6, execute: a.1)
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6 + 1) { print("shot", a.0, a.0 == "name" ? self.style.number : a.0 == "peek" ? self.peek.windowNumber : ["find", "pink"].contains(a.0) ? self.window.windowNumber : self.palette.window.windowNumber); fflush(stdout) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 1.6 + 1) { print("shot", a.0, ["card", "change", "question", "words"].contains(a.0) ? self.card.number : a.0 == "quick" ? self.quick.windowNumber : a.0 == "name" ? self.style.number : a.0 == "peek" ? self.peek.windowNumber : ["find", "pink"].contains(a.0) ? self.window.windowNumber : self.palette.window.windowNumber); fflush(stdout) }
         }
     }
 

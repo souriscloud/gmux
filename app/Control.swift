@@ -156,6 +156,8 @@ extension Controller {
         if let t = tab { r["tab"] = t.id }
         if let s = focused { r["session"] = s }
         if let s = peek.session, peek.isVisible { r["small_window"] = s }
+        if card.isVisible { r["card"] = ["session": card.session ?? 0, "words": card.words] as [String: Any] }
+        if quick.isVisible, let s = quick.session { r["quick"] = s }
         if palette.window.isVisible { r["palette"] = palette.shown.map(\.title) }
         if info.isVisible { r["about"] = info.words }
         if manual.isVisible { r["help"] = manual.words }

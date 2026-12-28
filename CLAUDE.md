@@ -83,6 +83,8 @@ another service to take over.
 | `app/Stage.swift`, `TerminalView.swift`, `Ghostty.swift` | splits, one terminal, the engine |
 | `app/Sidebar.swift`, `Header.swift`, `State.swift` | list, title bar, signs |
 | `app/Palette.swift`, `Commands.swift`, `Typed.swift` | ⌘K: panel, commands, written commands |
+| `…/ask.rs` | what Claude or Codex asks, read from its screen and Claude's hook; samples in `crates/gmux/tests/asks` |
+| `app/Card.swift`, `Quick.swift` | answer card; quick terminal and the system-wide shortcuts |
 | `app/Peek.swift`, `Style.swift`, `MenuBar.swift` | small window and notifications, name and colour, menu bar |
 | `app/Service.swift`, `Model.swift` | the app's side of the service |
 | `app/Update.swift`, `Install.swift` | the app replaces itself; installs itself from the disk image |

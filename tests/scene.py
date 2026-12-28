@@ -6,7 +6,7 @@ import json, os, subprocess, sys
 
 BIN = sys.argv[1]
 assert os.environ.get("GMUX_SOCKET"), "not on the real service"
-FAKE = 'printf "\\033]2;$1\\007$2"; stty -echo; (exec -a "$0" /bin/bash -c \'while IFS= read -r l; do printf "$l"; done\')'
+FAKE = 'printf "\\033]2;$1\\007$2"; stty -echo -icanon; (exec -a "$0" /bin/bash -c \'while IFS= read -r l; do printf "$l"; done\')'
 
 
 def gmux(*a, env={}, **k):

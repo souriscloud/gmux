@@ -88,11 +88,17 @@ OTHER MACHINES
 THE SERVICE
   gmux status    gmux refresh    gmux restart --gentle    gmux stop (ends every program)
 
+QUESTIONS
+  gmux ask <session>               what Claude or Codex asks there, as JSON: id, kind, what,
+                                   question, choices; fails if it cannot be told apart
+  gmux answer <session> <id> <number> [words]
+                                   only if that is still asked; for the person, see MANNERS
+
 MANNERS
 - Sessions belong to a person who may be watching. Do not end, rename or type into
   one you did not start unless that is what you were asked for.
-- What waits for an approval, an answer or a password waits for the person. `send`
-  and `key` refuse it, and --force does not help you, unless the person has
+- What waits for an approval, an answer or a password waits for the person. `send`,
+  `key` and `answer` refuse it, and --force does not help you, unless the person has
   switched on \"Agents may answer for you\". Do not look for a way around it: say
   which session waits, and for what.
 - Rather `gmux wait` than asking again and again.

@@ -125,13 +125,14 @@ pub enum Edit {
 }
 
 /// Every feature that can be switched; all of them matter to the app as well.
-pub const OPTIONS: [(&str, &str); 19] = [
+pub const OPTIONS: [(&str, &str); 20] = [
     ("resume", "reopen sessions after a restart"),
     ("carry_on", "continue interrupted work by itself"),
     ("fresh", "update Claude in the background"),
     ("agents_answer", "agents may answer approvals, questions and passwords"),
     ("ssh", "ssh installs Ghostty's terminfo on other machines"),
     ("notify", "notifications"),
+    ("cards", "a card with the question when an agent waits"),
     ("git", "branch and changed files"),
     ("update", "gmux updates by itself"),
     ("finished", "finished work calls for the person"),

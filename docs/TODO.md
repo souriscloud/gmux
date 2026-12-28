@@ -16,6 +16,8 @@
 ## Never tried
 
 - Days of normal use, sleep and wake, changing displays.
+- The answer card and the quick terminal with real key presses and focus, over other
+  apps and full screen; whether the card should stay away while the screen is shared.
 - Notifications on screen, trackpad swipes, dragging by hand, Open at Login.
 - Resuming Cursor sessions (it was signed out).
 - What spinners cost the display with the window in front.

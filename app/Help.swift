@@ -25,6 +25,7 @@ struct Shortcut {
         case NSUpArrowFunctionKey: "↑"
         case NSDownArrowFunctionKey: "↓"
         case 13: "⏎"
+        case 32: "Space"
         default: k.uppercased()
         }
     }
