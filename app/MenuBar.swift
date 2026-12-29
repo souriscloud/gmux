@@ -50,14 +50,14 @@ final class MenuBar: NSObject, NSMenuDelegate {
             for x in space.sessions.compactMap(c.session) {
                 let i = add("\(x.name) — \(x.detail.prefix(50))", #selector(open(_:)), tag: x.id)
                 i.image = x.kind.badge(16)
-                if x.doing.blocked {
+                if x.doing.blocked || x.wonders {
                     // With the option key held.
-                    let a = add("Answer \(x.name) in a Small Window", #selector(answer(_:)), tag: x.id)
+                    let a = add("Answer \(x.name) Here", #selector(answer(_:)), tag: x.id)
                     a.image = i.image
                     a.isAlternate = true
                     a.keyEquivalentModifierMask = .option
                 }
-                if x.attention || x.doing == .working { i.badge = NSMenuItemBadge(string: x.doing.words) }
+                if x.attention || x.doing == .working { i.badge = NSMenuItemBadge(string: x.words) }
             }
         }
         m.addItem(.separator())
@@ -87,10 +87,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
     @objc private func new() { controller?.newSession() }
     @objc private func settings() { controller?.settings() }
     @objc private func endAll() { controller?.endAll() }
-    @objc private func start() { Service.start() }
+    @objc func start() { Service.start() }
     @objc private func quit() { controller?.reallyQuit() }
 
-    @objc private func login() {
+    @objc func login() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
         } catch { NSAlert(error: error).runModal() }
@@ -110,9 +110,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
         return a.runModal() == .alertSecondButtonReturn
     }
 
-    @objc private func stop() { if confirmed("Stop the gmux service?", "Stop") { Service.stop() } }
-    @objc private func revive() { Service.restart(gentle: false) { if let e = $0 { tell("The service could not be restarted", e) } } }
-    @objc private func restart() {
+    @objc func stop() { if confirmed("Stop the gmux service?", "Stop") { Service.stop() } }
+    @objc func revive() { Service.restart(gentle: false) { if let e = $0 { tell("The service could not be restarted", e) } } }
+    @objc func restart() {
         Service.restart(gentle: true) { [self] in
             guard let e = $0 else { return }
             // One from before 0.8.1 has no way to pass its programs on.

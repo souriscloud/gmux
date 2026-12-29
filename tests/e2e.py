@@ -253,7 +253,7 @@ trap 'exit 143' TERM; while IFS= read -r l; do printf "$l"; done
         for p in [i["pid"], *map(int, subprocess.run(["pgrep", "-P", str(i["pid"])], capture_output=True, text=True).stdout.split())]:
             try: os.kill(p, signal.SIGKILL)
             except ProcessLookupError: pass
-    time.sleep(1)
+    time.sleep(.4)     # three seconds are what a plain command is kept for
     stop()
     same("after a shutdown")
     print("ok  also after a shutdown that stops the programs first")

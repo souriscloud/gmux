@@ -40,7 +40,11 @@ States: idle, working, done, error, and blocked: approval, question, auth.
 
 WORK
   gmux new --agent claude -n api -C ~/work/api        prints the number of the session
-  gmux new -n tests -- npm test                       a command; also --space, --split <session>
+  gmux new --agent codex \"fix the login\" -- -m <model>   with its first task, and its own
+                                   options after --
+  gmux new -n tests -- npm test    a command; also --space, --split <session>, --down
+  gmux fork <session> [--down]     a second Claude or Codex beside it that knows the same
+                                   conversation; prints its number
   gmux send <session> <text>       types it and presses Return (--no-enter: only types;
                                    - as text reads it from stdin)
   gmux send --wait <session> <text>
@@ -52,6 +56,10 @@ WORK
                                    text; prints the state. Exit code 2: time is up
   gmux resize <session> 200x50     only while no window shows it
   gmux rename <session> <name>
+  gmux mark <session>              calls for the person again until they were there
+  gmux ended                       sessions that ended lately, as JSON: key, name, cwd, agent
+  gmux reopen [key]                brings one back, an agent in its conversation; without a
+                                   key the latest; prints its number
   gmux kill <session>…             ends sessions; not all of them, see MANNERS
 
 ARRANGE     gmux edit '<json>'; ids are in `gmux spaces --json`
@@ -95,6 +103,10 @@ QUESTIONS
                                    question, choices; fails if it cannot be told apart
   gmux answer <session> <id> <number> [words]
                                    only if that is still asked; for the person, see MANNERS
+  gmux said <session>              what Claude or Codex wrote last while it waits, as JSON: id,
+                                   text, asks (it ends with a question)
+  gmux reply <session> <id> <text> only if it has not gone on since, and nothing unsent stands
+                                   in its field
 
 MANNERS
 - Sessions belong to a person who may be watching. Do not end, rename or type into

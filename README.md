@@ -26,9 +26,10 @@ version and the version from *About gmux*.
 their own, not to the window. Close it, update gmux, let it crash: they run on. After a
 reboot, agents reopen in their conversation and shells in their folder.
 
-**Answer from anywhere.** When Claude or Codex asks for something while you are in
-another app, a card comes down with the question and the agent's own answers. Click one,
-or press ⌃⌥A and its number.
+**Answer from anywhere.** When Claude or Codex wants something and you are not looking, a
+card comes with the question and its answers, over any app. Click one, or press ⌃⌥A and
+its number. If it just stops with "Shall I push it?", you can say yes, or anything else,
+right there.
 
 ![The answer card: Claude asks whether it may run a command](docs/screenshots/2-card.png)
 

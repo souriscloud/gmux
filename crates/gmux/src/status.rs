@@ -64,6 +64,8 @@ pub struct Status {
     reports: bool,
     guess: Record,
     spinning: bool,
+    /// The person wants to come back to it.
+    pub marked: bool,
     #[serde(skip)]
     command: Option<Instant>,
 }
@@ -164,6 +166,7 @@ impl Status {
 
     /// Someone looked: what is finished needs no one any more.
     pub fn seen(&mut self) {
+        self.marked = false;
         for r in self.records.values_mut().map(|r| &mut r.1).chain([&mut self.guess]) {
             if matches!(r.state, State::Done | State::Error) {
                 *r = Record::default();
@@ -185,6 +188,9 @@ impl Status {
             if r.state > best.state || (best.message.is_empty() && r.state == best.state) {
                 best = r;
             }
+        }
+        if self.marked && best.state == State::Idle {
+            return Record { state: State::Done, ..best.clone() };
         }
         best.clone()
     }

@@ -159,7 +159,8 @@ fn claude_home() -> PathBuf {
 }
 
 pub fn quoted(p: &Path) -> String {
-    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+    // A backslash stands outside the quotes: fish takes it for more than one inside.
+    format!("'{}'", p.to_string_lossy().chars().map(|c| if matches!(c, '\'' | '\\') { format!("'\\{c}'") } else { c.into() }).collect::<String>())
 }
 
 /// The settings file for one start of Claude, if there is something to set.

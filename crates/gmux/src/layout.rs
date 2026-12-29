@@ -86,6 +86,9 @@ pub struct Place {
     pub down: bool,
     /// In the same space as this session.
     pub near: Option<u32>,
+    /// Of the new tab: nobody may see what is in it, not even for a moment.
+    pub private: bool,
+    pub color: String,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -136,7 +139,7 @@ pub enum Edit {
 }
 
 /// Every feature that can be switched; all of them matter to the app as well.
-pub const OPTIONS: [(&str, &str); 21] = [
+pub const OPTIONS: [(&str, &str); 22] = [
     ("resume", "reopen sessions after a restart"),
     ("carry_on", "continue interrupted work by itself"),
     ("fresh", "update Claude in the background"),
@@ -145,6 +148,7 @@ pub const OPTIONS: [(&str, &str); 21] = [
     ("ssh", "ssh installs Ghostty's terminfo on other machines"),
     ("notify", "notifications"),
     ("cards", "a card with the question when an agent waits"),
+    ("replies", "a card when an agent's last words are a question"),
     ("git", "branch and changed files"),
     ("update", "gmux updates by itself"),
     ("finished", "finished work calls for the person"),
@@ -458,11 +462,20 @@ impl Layout {
 
     pub fn started(&mut self, session: u32, p: &Place) -> Result<(), String> {
         let space = self.target(p)?.id;
-        let tab = self.tab(session);
+        let tab = Item { private: p.private, color: p.color.clone(), ..self.tab(session) };
         if let Some(w) = p.split {
             return self.beside(tab.root.unwrap(), w, p.down, false);
         }
         self.put(tab, space, p.group, None)
+    }
+
+    /// Where a session is, to bring it back there; and whether that is a
+    /// quick terminal, which is not worth it.
+    pub fn place(&mut self, session: u32) -> (Place, bool) {
+        let Ok(tab) = self.tab_of(session).cloned() else { return Default::default() };
+        let Ok((space, group, _)) = self.where_is(tab.id) else { return Default::default() };
+        let quick = self.space(space).is_ok_and(|s| s.quick);
+        (Place { space: Some(space), group, private: tab.private, color: tab.color, ..Default::default() }, quick)
     }
 
     fn beside(&mut self, node: Node, with: u32, down: bool, before: bool) -> Result<(), String> {

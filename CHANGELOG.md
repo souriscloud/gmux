@@ -3,6 +3,22 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.5
+
+- **Cards for most of what agents want.** When Claude or Codex stops with a question in its own words, such as "Shall I push it?", a card comes with what it wrote and a field for your answer: *Yes, go ahead* with a click or ⌘Y, or your own words and ⏎. Before, only approvals and menus got a card, and only while you were in another app.
+- **Cards in gmux too.** They come in the corner of the window for every session you are not looking at, without a sound and without taking the keyboard. What you are writing in one is never taken away by the next.
+- **Answer from the banner.** A click on the banner for other spaces opens the card instead of going there, and so does ⌥⌘⏎. Finished work never pops up, but can be read and answered the same way. *Reply cards* in the settings switches the new ones off.
+- **⇧⌘T brings back what you ended.** Agents come back in their conversation, shells in their folder, each where it was. ⌘K lists the last twenty.
+- **Fork a conversation.** A second Claude or Codex beside the first one that knows everything so far.
+- **Mark as waiting.** ⇧⌘M makes a session call for you again until you come back to it.
+- **How long already.** "Needs approval · 12 min" and "Working · 50 min" in the header, the sidebar and ⌘K.
+- **Start with a task.** Write `claude ~/shop: fix the login` in ⌘K, or `gmux new --agent claude "fix the login"`.
+- **⌘-click on a path** opens the file in your editor, at the line that is written behind it. Scripts and programs are only shown, never started. *Settings… → Editor for Files* chooses the editor.
+- **Show Changes** also shows what is in new files, and works before the first commit.
+- **Ghostty's settings at once.** ⇧⌘, reads them again without a restart. Text size (⌘+, ⌘-, ⌘0) is in the menu and stays with its session. Your Ghostty keys for splits, tabs and full screen work.
+- **More in ⌘K:** Show in Finder, copy the folder's path, fold a group, Open at Login, the service, and a space without a folder.
+- **Codex, Cursor and Antigravity keep their options** when they are opened again, and gmux says so if one could not be kept.
+
 ## 0.10.4
 
 - **The cut-off picture, now for good.** 0.10.3 only fixed half of it: Claude does not notice a size that changes and is back at once, and went on drawing into what was left. gmux now has it draw itself again after every change of size and after every update, which also repairs what is broken already.

@@ -9,23 +9,28 @@ folder and a profile: variables such as `CLAUDE_CONFIG_DIR` for its sessions.
 
 | Keys | |
 |---|---|
-| ⌘K | search everything, or write it: `claude ~/x`, `split codex x`, `space lab`; `?` lists all |
+| ⌘K | search everything, or write it: `claude ~/x`, `claude ~/x: fix the login`, `split codex x`, `space lab`; `?` lists all |
 | ⌘T | new session: type to find a folder, Tab changes the program |
 | ⌘D, ⇧⌘D | split right, split down |
 | ⌘W, ⇧⌘W, ⌥⌘W | end the session, the whole split, all sessions |
+| ⇧⌘T | bring back what ended last; ⌘K has the last twenty |
 | ⌘1–9, ⌃1–9 | tab, space |
 | ⌥⌘ arrows, ⌃⌥⌘ ←→ | part of a split, space |
 | ⇧⌘U, ⌥⌘U | next one that waits here, in another space |
 | ⇧⌘⏎ | the part in use alone, and back |
 | ⌃⌘ arrows, ⇧⌥⌘ arrows | move the divider, swap with that part |
 | ⌃⇧⌘ ↑↓ | move the tab |
-| ⌥⌘⏎ | answer the next one that is blocked, on a card or in a small window, wherever you are |
+| ⌥⌘⏎ | answer the next one on a card or in a small window, wherever you are; finished ones too |
+| ⇧⌘M | mark this session: it calls for you again until you come back to it |
 | ⌘L | make this tab private, lock or unlock it |
 | ⌃⌥A | in any app: the keyboard to the answer card, or put it away |
 | ⌃⌥T | in any app: the quick terminal, there and gone |
 | ⌘F, ⌘G, ⇧⌘G | find in this terminal; `find text` in ⌘K looks in all |
 | ⌘R, ⇧⌘R | name and colour: session, split, group, space (Tab goes from one to the next, ↑↓ colour) |
 | ⌘, | features on and off |
+| ⌘+, ⌘-, ⌘0 | size of the text, for this session |
+| ⇧⌘, | read your Ghostty settings again |
+| ⌘ click | on a path: the file in your editor, at its line; on a link: the browser |
 | ⌘Q | close to the menu bar; sessions run on |
 | ⌥⌘Q | quit completely: programs, background service and app. Opened again, agents and shells come back |
 
@@ -47,11 +52,25 @@ goes on by itself only if you switch that on. A missing folder, conversation or
 program is said and nothing else is touched; a damaged file of ours is put aside
 as `*.damaged-*` and the last good one is used.
 
+## Cards
+
+What an agent wants comes as a card, if you are not looking at its session: over any
+other app, or in the corner of gmux. An approval, a menu or a plan has the agent's own
+answers. If Claude or Codex simply stops with a question in its last words, the card
+shows them, with *Yes, go ahead* and a field for your own. A card never takes the
+keyboard by itself; ⌃⌥A or a click gives it the keyboard. One comes after the other, what
+you put away with esc does not come back by itself, and a half-written answer stays.
+
+An answer only goes to the words you read. If the agent has gone on since, if something
+unsent stands in its field or a menu is open, nothing is typed and the card says so.
+Questions with several answers to tick, and other agents, are answered in their
+terminal. *Answer cards* and *Reply cards* in the settings switch both kinds off.
+
 ## For agents and scripts
 
 `gmux` is there in every session, and `gmux help agent` explains it to an agent:
 what is in each session and on its screen (`ls`, `screen`, `text`, `events`), work in
-them (`new`, `send`, `key`, `wait`, `resize`, `kill`), spaces, groups and splits
+them (`new`, `send`, `reply`, `key`, `wait`, `mark`, `fork`, `reopen`, `kill`), spaces, groups and splits
 (`edit`), features (`option`), and the window with all of ⌘K (`app`). So "start
 three Claudes for these issues, side by side, and tell me when they are done" is
 something you can ask of the one you talk to.

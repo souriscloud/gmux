@@ -252,7 +252,8 @@ final class Elsewhere: NSView {
             layer?.backgroundColor = d.color.withAlphaComponent(0.22).cgColor
             let names = NSOrderedSet(array: waiting.map(\.1.name)).array.map { $0 as! String }.joined(separator: ", ")
             text.stringValue = waiting.count == 1 ? "\(first.0.name) · \(names)" : "\(waiting.count) in \(names)"
-            toolTip = waiting.map { "\($0.0.name) \($0.0.doing.words) (\($0.1.name))" }.joined(separator: "\n")
+            keys.stringValue = first.0.doing.blocked || first.0.wonders ? "Answer" : "⌥⌘U"
+            toolTip = waiting.map { "\($0.0.name) \($0.0.words) (\($0.1.name))" }.joined(separator: "\n") + "\n\nA click shows it on a card, ⌥⌘U goes there"
             setAccessibilityLabel(text.stringValue)
         }
         let h: CGFloat = waiting.isEmpty ? 0 : 32

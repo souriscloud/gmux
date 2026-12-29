@@ -87,6 +87,9 @@ struct Session {
     told: Mutex<Vec<crate::ask::Told>>,
     /// What was answered last: its question stays on the screen for a moment.
     replied: Mutex<Option<(String, Instant)>>,
+    /// Its last words are a question; and since when it waits with them.
+    asks: AtomicBool,
+    heard: AtomicU64,
     hold: bool,
     /// Of the agent, for the next start.
     options: Mutex<Vec<String>>,
@@ -184,6 +187,7 @@ struct Face {
     now: Record,
     since: u64,
     front: String,
+    marked: bool,
 }
 
 struct Screen {
@@ -221,17 +225,33 @@ struct State {
     saved: Vec<Saved>,
     /// Could not be opened this time; kept for the next.
     unopened: Vec<Saved>,
+    /// Those that ended, the latest last, see `bring_back`.
+    ended: Vec<Ended>,
     /// Until all are open again the files stay as they are: they are complete.
     restoring: bool,
     closing: bool,
 }
+
+/// A session that ended, to be opened again if the person wants it back.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct Ended {
+    /// When, in milliseconds since 1970; no two have the same.
+    key: u64,
+    /// As it was shown.
+    name: String,
+    saved: Saved,
+    place: Place,
+}
+
+const ENDED: usize = 20;
 
 fn state() -> MutexGuard<'static, State> {
     static S: OnceLock<Mutex<State>> = OnceLock::new();
     let new = || {
         Mutex::new(State {
             next: 0, sessions: BTreeMap::new(), watchers: Vec::new(), last: None, layout: Layout::new(), limits: BTreeMap::new(),
-            problems: Vec::new(), saved: Vec::new(), unopened: Vec::new(), restoring: false, closing: false,
+            problems: Vec::new(), saved: Vec::new(), unopened: Vec::new(), ended: Vec::new(), restoring: false, closing: false,
         })
     };
     S.get_or_init(new).guard()
@@ -300,6 +320,8 @@ fn restore() {
         Some(old)
     });
     let saved = saved.unwrap_or_default();
+    let ended = load("ended.json", |t| serde_json::from_str::<Vec<Ended>>(t).map_err(|e| e.to_string())).unwrap_or_default();
+    state().ended = ended;
     // What runs is not opened again but taken over.
     let link = keep::there();
     let held: HashSet<u32> = link.iter().flat_map(|l| l.hello.ids.iter().copied()).collect();
@@ -349,7 +371,8 @@ fn restore() {
         }
         let what = if s.name.is_empty() { s.cwd.clone() } else { s.name.clone() };
         let back = s.clone();
-        if let Err(e) = reopen(s, n) {
+        let place = Place { near: Some(s.id), ..Default::default() };
+        if let Err(e) = reopen(s, n, place) {
             state().unopened.push(back);
             problem(format!("{what} could not be opened again: {e}"));
         }
@@ -368,9 +391,52 @@ fn save_unlocked(st: MutexGuard<State>, name: &str) {
     save(name, &l);
 }
 
+/// Opens one that ended, where it was: an agent in its conversation, a shell
+/// in its folder.
+fn bring_back(key: Option<u64>) -> Result<u32, String> {
+    let e = {
+        let mut st = state();
+        let at = key.map_or(st.ended.len().checked_sub(1), |k| st.ended.iter().position(|e| e.key == k));
+        st.ended.remove(at.ok_or("there is nothing to open again")?)
+    };
+    let mut place = e.place.clone();
+    let r = (|| {
+        let all: Vec<_> = state().sessions.values().cloned().collect();
+        if let Some(o) = all.iter().find(|s| !e.saved.conversation.is_empty() && s.conversation.guard().0 == e.saved.conversation) {
+            return Err(format!("that conversation is open already, in session {}", o.id));
+        }
+        let mut st = state();
+        // Its space or group may be gone by now.
+        if !st.layout.spaces.iter().any(|s| Some(s.id) == place.space) {
+            (place.space, place.group) = (None, None);
+        }
+        if !st.layout.spaces.iter().any(|s| s.items.iter().any(|i| i.group && Some(i.id) == place.group)) {
+            place.group = None;
+        }
+        st.next += 1;
+        let id = st.next;
+        drop(st);
+        reopen(Saved { id, working: false, ..e.saved.clone() }, 0, place)?;
+        Ok(id)
+    })();
+    if r.is_err() {
+        let mut st = state();
+        st.ended.push(e);
+        st.ended.sort_by_key(|e| e.key);
+    }
+    save_ended();
+    r
+}
+
+fn save_ended() {
+    static ORDER: Mutex<()> = Mutex::new(());
+    let _order = ORDER.guard();
+    let all = state().ended.clone();
+    save("ended.json", &all);
+}
+
 /// One session as it was: the agent in its conversation, or a shell.
-fn reopen(s: Saved, nth: usize) -> Result<(), String> {
-    let place = Place { near: Some(s.id), ..Default::default() };
+fn reopen(s: Saved, nth: usize, place: Place) -> Result<(), String> {
     let mut env = s.env.clone();
     for k in agents::KEPT {
         // From an app that has moved since: this one's own is right.
@@ -402,7 +468,7 @@ fn reopen(s: Saved, nth: usize) -> Result<(), String> {
     let conversation = if known { s.conversation.clone() } else { String::new() };
     let past = fresh::transcript(&homes.claude, &conversation).filter(|_| s.agent == "claude").map(|f| fresh::past(&f, "")).unwrap_or_default();
     let options = fresh::adjusted(&s.options, &past, &Meter::default()).unwrap_or_else(|| s.options.clone());
-    if s.partial && s.agent == "claude" {
+    if s.partial && !s.agent.is_empty() {
         problem(format!("{} was started with options that gmux does not keep, and came back without them. Look before you rely on one that restricts it.", if s.name.is_empty() { &s.cwd } else { &s.name }));
     }
     let mut command = agents::command(&s.agent, &conversation, &options, carry_on, settings.as_deref()).map_err(|e| e.to_string())?;
@@ -549,7 +615,7 @@ fn cell(s: Size) -> (u32, u32) {
 
 impl Session {
     fn info(&self) -> Info {
-        let Face { title, now, since, front } = self.face.get();
+        let Face { title, now, since, front, marked } = self.face.get();
         let meter = self.meter.get();
         let (branch, changes) = self.git.get();
         let running = if front.is_empty() { self.program.clone() } else { front };
@@ -568,6 +634,8 @@ impl Session {
             model: meter.model,
             context: meter.context,
             state: now.state.name().into(),
+            asks: self.asks.load(Relaxed) && matches!(now.state, Doing::Idle | Doing::Done),
+            marked,
             message: now.message,
             progress: now.progress,
             since,
@@ -688,12 +756,15 @@ impl Session {
         if self.flags.still.load(Relaxed) {
             return false;
         }
-        let now = self.flags.status.guard().now();
-        if now == s.now {
+        let (now, marked) = { let st = self.flags.status.guard(); (st.now(), st.marked) };
+        if now == s.now && marked == self.face.guard().marked {
             return false;
         }
         if now.state != s.now.state {
             if now.state == Doing::Working {
+                self.asks.store(false, Relaxed);
+                // It can stop again within the same second.
+                self.heard.store(u64::MAX, Relaxed);
                 let mut w = self.wrote.guard();
                 if w.1 == Draft::Sent {
                     w.1 = Draft::None;
@@ -707,7 +778,8 @@ impl Session {
     }
 
     fn show(&self, s: &Screen) {
-        *self.face.guard() = Face { title: s.title.clone(), now: s.now.clone(), since: s.since, front: s.front.name.clone() };
+        let marked = self.flags.status.guard().marked;
+        *self.face.guard() = Face { title: s.title.clone(), now: s.now.clone(), since: s.since, front: s.front.name.clone(), marked };
     }
 
     fn measured(&self, agent: &str, m: Meter) {
@@ -734,6 +806,13 @@ impl Session {
             *self.cwd.guard() = d;
         }
         self.look_at_git();
+        if ["codex", "cursor", "agy"].contains(&i.agent.as_str()) {
+            if let Some(a) = them.first().and_then(|p| arguments(*p)) {
+                let (kept, whole) = agents::options(&i.agent, &a);
+                *self.options.guard() = kept;
+                self.partial.store(!whole, Relaxed);
+            }
+        }
         if i.agent == "codex" {
             // While it works now and then, and always when it stops.
             if i.state == "working" && last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
@@ -946,6 +1025,7 @@ impl Session {
                         announce();
                     }
                     self.learn(&mut read);
+                    self.hear();
                     announce();
                     save_sessions();
                     self.snap();
@@ -1016,6 +1096,8 @@ impl Session {
                 announce();
             }
         }
+        // As it was while it ran. Not what only showed something.
+        let was = self.saved().filter(|w| if w.agent.is_empty() { self.plain && self.program.is_empty() } else { agents::exists(&w.agent, &w.conversation, &self.homes) });
         let pid = self.pid.load(Relaxed);
         let end = if pid > 0 { keep::wait(pid) } else { keep::End::default() };
         // The number may be someone else's from here on.
@@ -1038,7 +1120,17 @@ impl Session {
         {
             let mut st = state();
             st.sessions.remove(&self.id);
+            let (place, quick) = st.layout.place(self.id);
             st.layout.ended(self.id);
+            if let Some(saved) = was.filter(|w| !st.closing && !(quick && w.agent.is_empty())) {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                let key = st.ended.last().map_or(now, |e| now.max(e.key + 1));
+                st.ended.push(Ended { key, name: self.name.get(), saved, place });
+                let over = st.ended.len().saturating_sub(ENDED);
+                st.ended.drain(..over);
+                drop(st);
+                save_ended();
+            }
         }
         if let Some(c) = self.screen.guard().client.take() {
             c.send(EXIT, &code.to_le_bytes());
@@ -1390,6 +1482,48 @@ impl Session {
         crate::ask::read(&screen, &i.agent, state == Doing::Question, &self.told.guard())
     }
 
+    /// What its agent wrote last, while it waits for whatever comes.
+    fn said(&self) -> Option<crate::said::Said> {
+        let i = self.info();
+        if !matches!(i.state.as_str(), "idle" | "done") || i.secret || self.flags.still.load(Relaxed) {
+            return None;
+        }
+        let (id, path) = self.conversation.get();
+        let file = match i.agent.as_str() {
+            _ if id.is_empty() => return None,
+            "claude" => fresh::transcript(&self.homes.claude, &id)?,
+            "codex" => path,
+            _ => return None,
+        };
+        let said = crate::said::read(&file, &i.agent)?;
+        let screen = self.screen.guard().vt.screen();
+        crate::said::shown(&said.text, &screen).then_some(said)
+    }
+
+    /// Whether it stopped with a question; looked up once each time it stops.
+    fn hear(self: &Arc<Self>) {
+        let Face { now, since, .. } = self.face.get();
+        if !matches!(now.state, Doing::Idle | Doing::Done) || !["claude", "codex"].contains(&self.info().agent.as_str()) || self.heard.swap(since, Relaxed) == since {
+            return;
+        }
+        let s = self.clone();
+        thread(move || {
+            // Its file can come a moment after its words.
+            for _ in 0..8 {
+                if let Some(said) = s.said() {
+                    if s.face.get().since == since && s.asks.swap(said.asks, Relaxed) != said.asks {
+                        announce();
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                if s.over.load(Relaxed) || s.face.get().since != since {
+                    return;
+                }
+            }
+        });
+    }
+
     fn claude(&self) -> Option<(i32, fresh::Note)> {
         let front = unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) };
         agents::group(front).into_iter().filter(|p| process_name(*p).is_some_and(|n| agent(&n) == "claude")).find_map(|p| Some((p, fresh::note(&self.homes, p)?)))
@@ -1649,7 +1783,7 @@ fn world() -> World {
     let mut list: Vec<Info> = sessions.iter().map(|s| s.info()).collect();
     let limits = state().limits.clone();
     for (i, s) in list.iter_mut().zip(&sessions) {
-        i.attention = layout.may_call(s.id, s.face.get().now.state);
+        i.attention = layout.may_call(s.id, s.face.get().now.state) || (i.marked && i.state == "done");
         i.limits = limits.get(&(i.agent.clone(), s.account(&i.agent))).cloned().unwrap_or_default();
     }
     World { sessions: list, layout, problems }
@@ -1842,6 +1976,8 @@ fn session(id: u32, h: Held, pty: File, pid: i32, flags: Arc<Flags>, vt: Termina
         meter: Mutex::new(h.meter),
         told: Mutex::default(),
         replied: Mutex::default(),
+        asks: AtomicBool::new(false),
+        heard: AtomicU64::new(u64::MAX),
         hold: h.hold,
         options: Mutex::new(h.options),
         partial: AtomicBool::new(h.partial),
@@ -2006,6 +2142,33 @@ fn may_type(s: &Session, b: &[u8], force: bool, from: Option<u32>) -> Result<(),
     if force { Ok(()) } else { Err(format!("{name} {what} would be taken for it. Look first, or use --force")) }
 }
 
+/// Typed as if pasted, and Return after it.
+fn send(s: &Session, text: &str, enter: bool, force: bool, from: Option<u32>) -> Result<(), String> {
+    may_type(s, text.as_bytes(), force, from)?;
+    let _gate = gate();
+    let until = Some(Instant::now() + Duration::from_secs(20));
+    let put = |b: &[u8]| pipe::put(s.pty.as_raw_fd(), b, None, until).map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut => format!("{} does not read what is typed", s.name.get()),
+        _ => e.to_string(),
+    });
+    if !text.is_empty() {
+        // An escape in the text could end the paste early and type commands.
+        let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        if s.screen.guard().vt.bracketed_paste() {
+            put(format!("\x1b[200~{clean}\x1b[201~").as_bytes())?;
+        } else {
+            put(clean.replace('\n', "\r").as_bytes())?;
+        }
+    }
+    if enter {
+        // Separate from the paste, or some programs take it as part of it.
+        std::thread::sleep(Duration::from_millis(30));
+        s.wrote(b"\r");
+        put(b"\r")?;
+    }
+    Ok(())
+}
+
 fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
     Ok(match req {
         Request::New { name, command, cwd, env, size, place, hold } => {
@@ -2071,28 +2234,7 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
         }
         Request::Send { session, text, enter, force } => {
             let s = find(&session)?;
-            may_type(&s, text.as_bytes(), force, from)?;
-            let _gate = gate();
-            let until = Some(Instant::now() + Duration::from_secs(20));
-            let put = |b: &[u8]| pipe::put(s.pty.as_raw_fd(), b, None, until).map_err(|e| match e.kind() {
-                io::ErrorKind::TimedOut => format!("{} does not read what is typed", s.name.get()),
-                _ => e.to_string(),
-            });
-            if !text.is_empty() {
-                // An escape in the text could end the paste early and type commands.
-                let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
-                if s.screen.guard().vt.bracketed_paste() {
-                    put(format!("\x1b[200~{clean}\x1b[201~").as_bytes())?;
-                } else {
-                    put(clean.replace('\n', "\r").as_bytes())?;
-                }
-            }
-            if enter {
-                // Separate from the paste, or some programs take it as part of it.
-                std::thread::sleep(Duration::from_millis(30));
-                s.wrote(b"\r");
-                put(b"\r")?;
-            }
+            send(&s, &text, enter, force, from)?;
             Reply::default()
         }
         Request::Keys { session, keys, force } => {
@@ -2167,6 +2309,65 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
                 put(b"\r")?;
             }
             Reply::default()
+        }
+        Request::Said { session } => Reply { value: find(&session)?.said().map(|a| serde_json::json!(a)), ..Default::default() },
+        Request::Reply { session, id, text } => {
+            let s = find(&session)?;
+            let name = s.name.get();
+            if text.trim().is_empty() {
+                return Err("there is nothing to send".into());
+            }
+            // Before `may_type`, which notes that something is being written.
+            let mut last = s.replied.guard();
+            if last.as_ref().is_some_and(|(i, _)| *i == id) {
+                return Err(format!("{name} has that answer already"));
+            }
+            if s.said().is_none_or(|a| a.id != id) {
+                return Err(format!("{name} has gone on since"));
+            }
+            let was = s.wrote.guard().1;
+            let field = { let x = s.screen.guard(); fresh::field_free(&x.vt.colored()) };
+            match field {
+                None => return Err(format!("a menu is open in {name}, so nothing was sent")),
+                Some(false) if was != Draft::None => return Err(format!("something stands in {name} that was not sent; look there first")),
+                _ => {}
+            }
+            send(&s, &text, true, false, from)?;
+            *last = Some((id, Instant::now()));
+            Reply::default()
+        }
+        Request::Mark { session } => {
+            find(&session)?.change(|s| s.marked = true);
+            Reply::default()
+        }
+        Request::Ended => {
+            // What is in a private tab is not told, as anywhere else.
+            let all: Vec<_> = state().ended.iter().rev().map(|e| {
+                let p = e.place.private;
+                let t = |s: &str| if p { "" } else { s }.to_string();
+                serde_json::json!({ "key": e.key, "name": if p { "Private".into() } else { e.name.clone() }, "cwd": t(&e.saved.cwd), "agent": t(&e.saved.agent), "at": e.key / 1000, "private": p })
+            }).collect();
+            Reply { value: Some(all.into()), ..Default::default() }
+        }
+        Request::Reopen { key } => Reply { id: Some(bring_back(key)?), ..Default::default() },
+        Request::Fork { session, down } => {
+            let s = find(&session)?;
+            let i = s.info();
+            let id = s.conversation.guard().0.clone();
+            if !agents::exists(&i.agent, &id, &s.homes) {
+                return Err(format!("{} has no conversation that can be forked", i.name));
+            }
+            let l = state().layout.clone();
+            let settings = (i.agent == "claude").then(|| meter::settings(&s.homes.claude, &l)).flatten();
+            let options = s.options.get();
+            if s.partial.load(Relaxed) {
+                problem(format!("{} was started with options that gmux does not keep, so its fork came without them. Look before you rely on one that restricts it.", i.name));
+            }
+            let command = agents::fork(&i.agent, &id, &options, settings.as_deref()).map_err(|e| e.to_string())?;
+            let size = *s.size.guard();
+            let place = Place { split: Some(s.id), down, ..Default::default() };
+            let new = New { id: None, name: Some(format!("{} fork", i.name)), command, cwd: i.cwd, env: s.env.clone(), size, place, hold: true, plain: false, conversation: String::new(), options, was: None, problem: None };
+            Reply { id: Some(create(new)?), ..Default::default() }
         }
         Request::Resize { session, size } => {
             let s = find(&session)?;

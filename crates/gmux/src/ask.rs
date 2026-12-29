@@ -52,7 +52,7 @@ fn rule(l: &str) -> Option<char> {
 }
 
 /// Turns the direction of text or shows nothing: what is read is not what runs.
-fn hidden(s: &str) -> bool {
+pub fn hidden(s: &str) -> bool {
     s.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'))
 }
 

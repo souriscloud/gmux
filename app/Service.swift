@@ -27,6 +27,10 @@ struct Session: Decodable, Equatable {
     var changes: Int?
     /// Comes back in its conversation; missing from services that cannot do that.
     let resumes: Bool?
+    /// Its agent's last words are a question, though it is not blocked by it.
+    var asks: Bool?
+    /// The person wants to come back to it.
+    var marked: Bool?
     /// It asks for a password.
     let secret: Bool?
     let agent: String?
@@ -311,9 +315,9 @@ final class Service {
     }
 
     /// Starts a login shell in the folder, running the agent in it.
-    static func new(in folder: String, agent: Agent, size: String?, place: [String: Any]) -> (code: Int32, out: String) {
+    static func new(in folder: String, agent: Agent, size: String?, place: [String: Any], task: String = "") -> (code: Int32, out: String) {
         start()
         let place = String(decoding: try! JSONSerialization.data(withJSONObject: place), as: UTF8.self)
-        return run(["new", "-C", folder, "--place", place, "--agent", agent.rawValue] + (size.map { ["--size", $0] } ?? []), env: terminal)
+        return run(["new", "-C", folder, "--place", place, "--agent", agent.rawValue] + (size.map { ["--size", $0] } ?? []) + (task.isEmpty ? [] : ["--prompt", task]), env: terminal)
     }
 }

@@ -14,10 +14,12 @@ show() { for n in "$@"; do
 done; }
 
 run unit cargo test -q; run walk bash tests/walk.sh "$APP"
-for t in check restart refresh stress; do run $t python3 tests/e2e.py $t; done
+for t in check restart refresh; do run $t python3 tests/e2e.py $t; done
 run careful python3 tests/careful.py
-wait; show unit walk check restart refresh stress careful
-run control python3 tests/control.py "$APP"; run ssh python3 tests/ssh.py "$APP"; run ask python3 tests/ask.py "$APP"; run keep python3 tests/keep.py; run quit bash tests/quit.sh "$APP"; run install bash tests/install.sh "$APP"; wait; show control ssh ask keep quit install
+wait; show unit walk check restart refresh careful
+# Alone: macOS runs short of terminals for everybody while it opens hundreds a second.
+run stress python3 tests/e2e.py stress; wait; show stress
+run control python3 tests/control.py "$APP"; run ssh python3 tests/ssh.py "$APP"; run ask python3 tests/ask.py "$APP"; run reply python3 tests/reply.py; run cards python3 tests/cards.py "$APP"; run keep python3 tests/keep.py; run quit bash tests/quit.sh "$APP"; run install bash tests/install.sh "$APP"; wait; show control ssh ask reply cards keep quit install
 export ROUNDS=${ROUNDS:-6} SECS=${SECS:-4}
 run stall python3 tests/stall.py; run soak python3 tests/soak.py
 wait; show stall soak

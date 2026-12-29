@@ -257,6 +257,47 @@ pub fn field_empty(screen: &str) -> Option<bool> {
     Some(all[at].trim_start().trim_start_matches('❯').trim().is_empty() && !more)
 }
 
+/// The same on a screen with its colours: what stands there faintly is a
+/// suggestion of the agent and goes with the first key. Codex has its own sign.
+pub fn field_free(colored: &str) -> Option<bool> {
+    let (mut bare, mut said, mut faint, mut rest) = (String::new(), String::new(), false, colored.chars().peekable());
+    while let Some(c) = rest.next() {
+        if c != '\x1b' {
+            bare.push(c);
+            said.push(if faint && c != '\n' { ' ' } else { c });
+            continue;
+        }
+        if rest.next_if_eq(&'[').is_none() {
+            continue;
+        }
+        let mut p = String::new();
+        let end = loop {
+            match rest.next() {
+                Some(c) if c.is_ascii_alphabetic() => break c,
+                Some(c) => p.push(c),
+                None => break ' ',
+            }
+        };
+        if end == 'm' {
+            let mut n = p.split(';');
+            while let Some(x) = n.next() {
+                match x {
+                    "" | "0" | "22" => faint = false,
+                    "2" => faint = true,
+                    // A colour, whose numbers mean nothing of the kind.
+                    "38" | "48" | "58" => drop(if n.next() == Some("5") { n.next() } else { n.nth(2) }),
+                    _ => {}
+                }
+            }
+        }
+    }
+    // A choice is no field.
+    if !field(&bare.replace('›', "❯")) {
+        return None;
+    }
+    field_empty(&said.replace('›', "❯"))
+}
+
 /// Whether there is a field to write in, and not a choice like `❯ 1. Yes`.
 pub fn field(screen: &str) -> bool {
     let Some(empty) = field_empty(screen) else { return false };

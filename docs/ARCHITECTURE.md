@@ -197,6 +197,9 @@ another window has it. A session is in one place at a time: while it is in the
 small window or the quick terminal its tab has a gap, and choosing the tab brings
 it back.
 
+A click on a path (`Links.swift`) is always taken from Ghostty, which would give what
+nobody takes to `open`, and that starts scripts and programs.
+
 ## Private tabs (`Private.swift`)
 
 `private` is kept with the tab in the layout, and whatever it is split or joined with
@@ -221,6 +224,17 @@ An answer names the id of its question, a fingerprint of all that was shown. The
 service reads the screen again right before it presses the digit, and takes each
 question once. New Claude or Codex versions may draw differently: save the screen
 into `crates/gmux/tests/asks` and add a test.
+
+`said.rs` does the same for last words. They are read from Claude's transcript or
+Codex's session file, once each time it stops, and only if nothing came after them and
+their end is on the screen. `asks` says that they end with a question. A reply (`Reply`)
+is refused if there are other last words by now, a menu is open, or the field holds
+something unsent; what Claude suggests there itself, in faint letters, is not that.
+
+In the app `Notifier` finds what is new, and `Controller.calls` decides who gets a card.
+Whether gmux is in front only decides where it comes and whether there is a sound or a
+notification. `tests/cards.py` therefore lets everything come through the service's
+list: offering a card by hand in a test once hid that none ever came.
 
 Never run a modal alert from a block of the main queue: the list, the menu bar and
 notifications stand still until it is answered. Use `tell`.

@@ -26,6 +26,7 @@ final class TerminalView: NSView, NSTextInputClient {
         c.platform = ghostty_platform_u(macos: ghostty_platform_macos_s(nsview: Unmanaged.passUnretained(self).toOpaque()))
         c.userdata = Unmanaged.passUnretained(self).toOpaque()
         c.scale_factor = scale
+        c.font_size = TerminalView.sizes[session] ?? 0
         // The size in advance, see `settle` in client.rs.
         let words = ["GMUX_ATTACH", String(session), "GMUX_SIZE", "\(Int(size.width * scale))x\(Int(size.height * scale))"].map { strdup($0) }
         defer { words.forEach { free($0) } }
@@ -42,8 +43,15 @@ final class TerminalView: NSView, NSTextInputClient {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Text that was made bigger or smaller, by session: a terminal that was
+    /// not in view for a while is made anew.
+    private static var sizes: [Int: Float] = [:]
+    var textSize: Float { surface.map { ghostty_surface_inherited_config($0, GHOSTTY_SURFACE_CONTEXT_SPLIT).font_size } ?? 0 }
+
     /// Ends the connector, not the session.
     func dispose() {
+        let now = textSize, usual: Float = Ghostty.shared.value("font-size", 0)
+        TerminalView.sizes[session] = now == 0 || now == usual ? nil : now
         if let surface { ghostty_surface_free(surface) }
         surface = nil
     }

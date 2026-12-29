@@ -14,6 +14,9 @@ extension Help {
                 ("magnifyingglass", "Find", "⌘F in this terminal; ⌘K and “find something” in all of them."),
                 ("clock.arrow.circlepath", "After a restart of the Mac", "Agents come back in their conversation, shells in their folder."),
                 ("xmark", "End", "⌘W ends the session and asks first if something runs in it. ⌘Q only closes the window."),
+                ("arrow.uturn.backward", "Bring it back", "⇧⌘T opens what ended last: an agent in its conversation, a shell in its folder. “Reopen Another One…” in ⌘K has the last twenty."),
+                ("arrow.triangle.branch", "Fork a conversation", "In ⌘K or with a right click: a second Claude or Codex beside it that knows everything so far."),
+                ("doc.text", "Paths and links", "⌘ and a click opens a file in your editor, at its line. Programs are only shown in Finder. The editor is chosen in Settings (⌘,)."),
             ]),
         ]),
         Topic(id: "spaces", title: "Spaces & Groups", symbol: "square.stack.3d.up", line: "Work here, private there, each with its look.", also: "private lock blur touch id secure hide profile icon environment variables swipe mute folder arrange", blocks: [
@@ -36,13 +39,15 @@ extension Help {
         ]),
         Topic(id: "palette", title: "⌘K", symbol: "command", line: "Everything gmux can do, by typing.", also: "command palette search verbs", blocks: [
             .note("Type what you want in a few letters. Everything that can be done with the mouse is in here, with its shortcut next to it."),
-            .code("Or write it out", ["claude ~/work/shop          start Claude there", "split codex api             start Codex to the right", "go orbit                    switch to a session", "tell api run the tests      type into a session from here", "space Work                  go to a space, or make it", "color pink   rename Shop    for what is open", "find some text              in every session", "set animations              switch a feature"]),
+            .code("Or write it out", ["claude ~/work/shop          start Claude there", "claude shop: fix the login  and with a first task", "split codex api             start Codex to the right", "go orbit                    switch to a session", "tell api run the tests      type into a session from here", "space Work                  go to a space, or make it", "color pink   rename Shop    for what is open", "find some text              in every session", "set animations              switch a feature"]),
             .button("Show All of Them", "The commands that can be written, in ⌘K itself.") { $0.present(nil); $0.written() },
         ]),
         Topic(id: "waiting", title: "When Agents Need You", symbol: "bell.badge", line: "Nobody waits unseen.", also: "approval question notification next attention menu bar dock small window answer card allow deny", blocks: [
             .points([
                 ("arrow.turn.down.right", "Go there", "⇧⌘U to the next one waiting in this space, ⌥⌘U to one in another space."),
-                ("rectangle.on.rectangle", "The answer card", "When Claude or Codex asks while you are in another app, the question comes down as a card: the command, the change or the plan, and its answers. Click one, or press ⌃⌥A and its number. Esc is for later. If nobody waits, ⌃⌥A says so."),
+                ("rectangle.on.rectangle", "The answer card", "When Claude or Codex asks and you are not looking at it, the question comes as a card: the command, the change or the plan, and its answers. Click one, or press ⌃⌥A and its number. Esc is for later. If nobody waits, ⌃⌥A says so."),
+                ("text.bubble", "Reply to its last words", "If it just stops with a question, the card shows what it wrote. ⌃⌥A, then ⌘Y for “Yes, go ahead” or your own words and ⏎. ⌘D if there is nothing to say. Finished work does not pop up; ⌥⌘⏎ and the banner for other spaces open it on a card."),
+                ("bell.badge", "Not now, but do not forget", "⇧⌘M marks the session you are in. It calls for you again until you come back to it."),
                 ("text.cursor", "Say what instead", "Answers that want words, such as “No” or “Type something else”, open a field. ⏎ sends them."),
                 ("terminal", "When a card is not enough", "What cannot be shown whole, and every other agent, opens its terminal in a small window. T on the card does that too, and ⌥⌘⏎ goes to the next one that waits."),
                 ("menubar.rectangle", "Menu bar", "The icon counts who waits, and its menu leads there, with the window closed as well."),
@@ -81,6 +86,7 @@ extension Help {
             .points([
                 ("macwindow", "Close", "⌘Q closes to the menu bar, and everything runs on."),
                 ("power", "Quit completely", "⌥⌘Q ends every session and the service, after asking."),
+                ("textformat.size", "Your Ghostty settings", "gmux looks as your Ghostty does. ⇧⌘, reads its settings again. ⌘+, ⌘- and ⌘0 change the text of one session."),
                 ("arrow.down.circle", "Updates", "gmux updates itself and your sessions keep running. Claude is updated too, in sessions that wait."),
                 ("text.alignleft", "Scrollback", "50,000 lines for each session, or as many as you like in Settings."),
             ]),

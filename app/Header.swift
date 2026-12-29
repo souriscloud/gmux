@@ -13,7 +13,7 @@ final class HeaderWash: NSView {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Ghostty.shared.dark.cgColor
+        recolour()
         for g in [wash, line] {
             (g.startPoint, g.endPoint) = (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
             layer?.addSublayer(g)
@@ -21,6 +21,7 @@ final class HeaderWash: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+    func recolour() { layer?.backgroundColor = Ghostty.shared.dark.cgColor }
 
     override func layout() {
         super.layout()
@@ -317,13 +318,13 @@ extension Controller {
             let working = all.filter { $0.doing == .working }.count
             m.sub = (group + ["\(all.count) sessions", working > 0 ? "\(working) working" : ""]).filter { !$0.isEmpty }.joined(separator: "  ·  ")
             // The one that needs someone the most.
-            if let x = all.filter({ look($0).doing.needs }).max(by: { look($0).doing.rank < look($1).doing.rank }) { (m.sign, m.about, m.look) = (x.name + " " + x.doing.words, x.id, look(x)) }
+            if let x = all.filter({ look($0).doing.needs }).max(by: { look($0).doing.rank < look($1).doing.rank }) { (m.sign, m.about, m.look) = (x.name + " " + x.words, x.id, look(x)) }
         } else if let s {
             let d = look(s).doing, said = s.message ?? ""
             let what = (d.needs || d == .working) && !said.isEmpty ? said : s.title == s.name ? "" : s.title
             m.sub = (group + [s.label, s.model ?? "", what]).filter { !$0.isEmpty }.joined(separator: "  ·  ")
             if d.needs || d == .working {
-                m.sign = d == .working ? s.progress.map { "\($0)%" } ?? "Working" : d.words.prefix(1).uppercased() + d.words.dropFirst()
+                m.sign = (d == .working ? s.progress.map { "\($0)%" } ?? "Working" : s.words.prefix(1).uppercased() + s.words.dropFirst()) + (s.ago.isEmpty ? "" : " · " + s.ago)
                 (m.about, m.look) = (s.id, look(s))
             }
         }

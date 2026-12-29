@@ -475,6 +475,104 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
 
     private func void(_: Int32) {}
 
+    /// Cards that come by themselves, for tests/cards.py: everything goes through
+    /// the list of the service, as with a person in front of it.
+    func tryCards() {
+        let home = ProcessInfo.processInfo.environment["GMUX_HOME"]!
+        var steps: [(String, String, Double, () -> Void, () -> String)] = [], bad = 0
+        func check(_ what: String, _ want: String, stay: Double = 0, _ f: @escaping () -> Void, _ see: @escaping () -> String) { steps.append((what, want, stay, f, see)) }
+        func n(_ s: String) -> Int { world.sessions.first { $0.name == s }?.id ?? 0 }
+        func id(_ s: String) -> String { "0a1b2c3d-0000-4000-8000-00000000000" + String(["one", "two", "three", "far"].firstIndex(of: s)! + 1) }
+        func put(_ f: String, _ t: String) { try? t.write(toFile: home + "/" + f, atomically: true, encoding: .utf8) }
+        func says(_ s: String, _ t: String) { put("more." + id(s), t); Service.run(["send", String(n(s)), "--force", "--no-enter", "x"]) }
+        func blocks(_ s: String, _ k: String) { put("block." + id(s), Controller.prompt(k)); Service.run(["send", String(n(s)), "--force", "--no-enter", "x"]) }
+        func log(_ s: String) -> String { ((try? String(contentsOfFile: home + "/log." + id(s), encoding: .utf8)) ?? "").replacingOccurrences(of: "x", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        func soon(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+        let card = { [self] in self.card.isVisible ? "\(self.card.session.flatMap { session($0)?.name } ?? "-") \(self.card.ask?.kind ?? "-")" : "none" }
+        func reset() { self.card.putAway(); for s in world.sessions where s.attention { Service.run(["seen", String(s.id)]) } }
+
+        check("nothing at first", "none", { self.posed = true; self.select(session: n("notes")) }, card)
+        check("in front, one asks", "one asks", { says("one", "All of it is ready now. Shall I push it?") }, card)
+        check("inside gmux, not in the middle", "true", {}, { [self] in String(window.frame.maxX - self.card.place.maxX < 40 && window.frame.maxY - self.card.place.maxY < 120) })
+        check("no small window", "false", {}, { [self] in String(peek.isVisible) })
+        check("half an answer stays", "one asks not yet", stay: 2.5, { self.card.write("not yet", send: false); blocks("two", "command"); says("three", "Two ways are open here. Which one do you want?") }, { [self] in "\(card()) \(self.card.written)" })
+        check("also when it goes on by itself", "one asks half", stay: 2.5, { self.card.putAway(); reset(); says("one", "The first part is done now. Shall I go on?"); func when(_ k: Int) { if self.card.isVisible { self.card.write("half", send: false); says("one", "Never mind that, it is solved. Is that fine?") } else if k > 0 { soon(0.2) { when(k - 1) } } }; soon(0.5) { when(15) } }, { [self] in self.card.written.isEmpty ? "one asks half" : "\(card()) \(self.card.written)" })
+        check("and is not sent to the wrong question", "one asks half ", { self.card.write("half") }, { [self] in "\(card()) \(self.card.written) \(log("one"))" })
+        check("written anew, half an answer again", "one asks not yet", { self.card.close(); reset(); try? FileManager.default.removeItem(atPath: home + "/log." + id("one")); says("one", "All of it is ready now. Shall I push it?"); func when(_ k: Int) { if self.card.isVisible { self.card.write("not yet", send: false); blocks("two", "command"); says("three", "Two ways are open here. Which one do you want?") } else if k > 0 { soon(0.2) { when(k - 1) } } }; soon(0.5) { when(15) } }, { [self] in "\(card()) \(self.card.written)" })
+        check("sent, and the next one is there", "two command", { self.card.write("not yet, wait") }, card)
+        check("it arrived", "not yet, wait", {}, { log("one") })
+        check("then the question", "three asks", { put("more." + id("two"), "The command went through without a problem."); self.card.press(1) }, card)
+        check("no yes to a choice", "0", {}, { [self] in String(self.card.rowCount) })
+        check("later is later", "none", stay: 2.5, { self.card.putAway(); Service.change(["rename", String(n("notes")), "notes"]) }, card)
+        check("yes with one click", "Yes, go ahead", { try? FileManager.default.removeItem(atPath: home + "/log." + id("three")); says("three", "The tests are green again. Shall I go on?"); func when(_ k: Int) { if self.card.isVisible { self.card.yes() } else if k > 0 { soon(0.2) { when(k - 1) } } }; soon(0.5) { when(15) } }, { log("three") })
+        check("finished work is quiet", "none", stay: 2.5, { reset(); says("one", "Everything is written and tested by now.") }, card)
+        check("but can be read", "one said", { self.answerNext() }, card)
+        check("seen, and it is over", "none", { self.card.close(); reset() }, card)
+        check("no card for what is in view", "none", stay: 2.5, { self.select(session: n("one")); soon(0.3) { says("one", "This one you can see yourself. Is it fine?") } }, card)
+        check("nor when they are off", "none", stay: 2.5, { self.select(session: n("notes")); Service.run(["option", "replies", "off"]); soon(0.4) { says("two", "Another part is ready to go. Shall I start it?") } }, card)
+        check("another space, by the banner", "far asks", { Service.run(["option", "replies", "on"]); reset(); self.card.close(); Service.run(["option", "replies", "off"]); says("far", "The export is finished over here. Shall I send it?"); soon(1.8) { self.answerElsewhere() } }, card)
+        check("gone when they go there", "none", { Service.run(["option", "replies", "on"]); self.select(session: n("far")) }, card)
+        check("no private one", "none", stay: 2.5, { self.select(session: n("notes")); reset(); Service.edit("set", ["id": self.world.layout.tab(with: n("two"))!.id, "private": true]); soon(0.5) { says("two", "A secret thing is ready here. Shall I tell it?") } }, card)
+        // Marked, and it stays until they come back.
+        check("marked while in view", "true", stay: 1.5, { self.select(session: n("one")); soon(0.4) { self.markSession() } }, { [self] in String(session(n("one"))?.marked ?? false) })
+        check("still when elsewhere", "true true", { self.select(session: n("notes")) }, { [self] in "\(session(n("one"))?.marked ?? false) \(session(n("one"))?.attention ?? false)" })
+        check("cleared when back", "false", { self.select(session: n("one")) }, { [self] in String(session(n("one"))?.marked ?? false) })
+        // The same conversation twice, and one brought back.
+        var count = 0, old: [Int] = []
+        check("a fork beside it", "true", { count = self.tab?.sessions.count ?? 0; self.fork(n("one")) }, { [self] in String((tab?.sessions.count ?? 0) == count + 1) })
+        check("reopened", "true", { old = self.world.sessions.map(\.id); let id = n("three"); Service.run(["kill", String(id)]); soon(1) { self.reopen() } }, { [self] in String(world.sessions.contains { $0.name == "three" && !old.contains($0.id) }) })
+        check("begins with a task", "claude|fi the login", { self.palette.open(self.commandPage(), over: self.window); self.palette.type("claude \(home): fi the login") ; self.palette.press() }, { ((try? String(contentsOfFile: home + "/args", encoding: .utf8)) ?? "").hasSuffix("--\0fi the login\0") ? "claude|fi the login" : "-" })
+        // Paths in the text.
+        let top = home + "/repo"
+        func link(_ t: String, _ dir: String = "/src") -> () -> Void { { Links.last = ""; Links.open(t, in: top + dir, .white) } }
+        let opened = { Links.last.replacingOccurrences(of: top, with: "") }
+        check("a file and its line", "text /src/a.rs:42", link("a.rs:42:7"), opened)
+        check("as seen from the top", "text /src/a.rs", link("b/src/a.rs"), opened)
+        check("with words behind it", "text /src/a.rs:3", link("src/a.rs(3,1) is wrong"), opened)
+        check("a script is only read", "text /run.command", link("../run.command"), opened)
+        check("a program is only shown", "other /Bad.app", link("file://localhost\(top)/Bad%2Eapp"), opened)
+        check("a pipe holds nothing up", "other /pipe", link("/\(top)/pipe"), opened)
+        check("not there", "nothing That file is not there", link("src/b.rs:1"), { [self] in opened() + " " + self.card.note.words })
+        check("a real link", "https://example.com/a:1", link("https://example.com/a:1"), opened)
+        // The person's Ghostty settings, and text made bigger.
+        let conf = home + "/.config/ghostty/config"
+        check("settings read again", "true", { try? "font-size = 17\n".write(toFile: conf, atomically: true, encoding: .utf8); self.reloadGhostty() }, { String(Ghostty.shared.value("font-size", Float(0)) == 17) })
+        check("and what is wrong in them", "Something in them is wrong", { try? "font-size = 17\nno-such-thing = 1\n".write(toFile: conf, atomically: true, encoding: .utf8); self.reloadGhostty() }, { self.card.note.words })
+        check("bigger", "19", { self.select(session: n("notes")); self.bigger(); self.bigger() }, { [self] in String(Int(stage.pane(n("notes"))?.term.textSize ?? 0)) })
+        check("and stays so", "19", { self.select(session: n("one")); if let p = self.stage.pane(n("notes")) { self.stage.drop(p) }; self.select(session: n("notes")) }, { [self] in String(Int(stage.pane(n("notes"))?.term.textSize ?? 0)) })
+        check("the note instead of a beep", "Nobody waits in another space", { reset(); soon(0.6) { self.nextElsewhere() } }, { self.card.note.words })
+        check("tables", "│ part  │ now   │ login │ 80 ms a  ·  \(String(repeating: "w", count: 70)) x", {}, { Card.tables(["| part | now |", "|---|---|", "| **login** | 80 ms |", "", "| a | \(String(repeating: "w", count: 70)) |", "x"]).filter { !$0.isEmpty }.joined(separator: " ") })
+        // Time in a state.
+        check("how long it is so", "Asks you something · 2 h", {}, {
+            let s = try? JSONDecoder().decode(Session.self, from: Data("{\"id\":1,\"name\":\"a\",\"title\":\"\",\"cwd\":\"/\",\"pid\":1,\"attached\":false,\"attention\":true,\"state\":\"done\",\"asks\":true,\"agent\":\"claude\",\"since\":\(Int(Date().timeIntervalSince1970) - 7300)}".utf8))
+            return s?.detail ?? "-"
+        })
+
+        var i = 0
+        let only = ProcessInfo.processInfo.environment["GMUX_ONLY"]
+        func go() {
+            guard i < steps.count else {
+                print("cards: " + (bad == 0 ? "all \(steps.count) right" : "\(bad) wrong"))
+                fflush(stdout)
+                return
+            }
+            let (what, want, stay, act, see) = steps[i], t = CACurrentMediaTime()
+            i += 1
+            if let only, !what.contains(only) { return go() }
+            act()
+            func look() {
+                let got = see(), took = CACurrentMediaTime() - t
+                if stay > 0 ? took < stay : got != want && took < 5 { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: look) }
+                if got != want { bad += 1 }
+                print(got == want ? "ok " : "BAD", what.padding(toLength: 30, withPad: " ", startingAt: 0), got, got == want ? "" : "  wanted " + want)
+                fflush(stdout)
+                soon(0.05, go)
+            }
+            look()
+        }
+        go()
+    }
+
     /// The first that waits, in the small window, for a screenshot.
     func tryPeek() {
         if let s = world.sessions.first(where: { !$0.doing.blocked }) { select(session: s.id) }
@@ -660,7 +758,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
     }
 
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "shots": (2, tryShots), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "shots": (2, tryShots), "cards": (2.5, tryCards), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

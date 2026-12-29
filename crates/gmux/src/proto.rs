@@ -73,6 +73,20 @@ pub enum Request {
     /// The answer to the ask with this `id`, by number, with `text` where it
     /// takes words. Refused if anything else is asked by now.
     Answer { session: String, id: String, choice: u8, #[serde(default)] text: String },
+    /// What its agent wrote last, if it waits and that is on its screen, see
+    /// `said.rs`.
+    Said { session: String },
+    /// An answer to that, typed as `Send` does it. Refused if it has gone on
+    /// since, or if something stands in its field already.
+    Reply { session: String, id: String, text: String },
+    /// Calls for the person again, until they have been there.
+    Mark { session: String },
+    /// Those that ended lately, the latest first.
+    Ended,
+    /// Brings one of them back; the latest without a `key`.
+    Reopen { #[serde(default)] key: Option<u64> },
+    /// Another agent next to it that knows the same conversation.
+    Fork { session: String, #[serde(default)] down: bool },
     /// Only while no window decides about its size.
     Resize { session: String, size: Size },
     Meter { session: String, meter: Meter },
@@ -132,6 +146,12 @@ pub struct Info {
     /// `idle`, `working`, `done`, `error`, or blocked on `approval`, `question`, `auth`.
     #[serde(default)]
     pub state: String,
+    /// Its agent's last words are a question, though it does not wait for a key.
+    #[serde(default)]
+    pub asks: bool,
+    /// The person wants to come back to it.
+    #[serde(default)]
+    pub marked: bool,
     /// The program's own words for it.
     #[serde(default)]
     pub message: String,

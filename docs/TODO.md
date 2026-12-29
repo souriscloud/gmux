@@ -28,5 +28,6 @@
 
 ## Ideas
 
+- Questions with several answers to tick, on a card; until then they open the terminal.
 - Taking over agent sessions that run in another terminal.
 - Silent updates for other agents than Claude.

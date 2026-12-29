@@ -19,6 +19,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Spaces are known: there is a service, and it answers.
     var connected: Bool { !world.layout.spaces.isEmpty }
     /// The last search through all sessions.
+    /// Sessions that ended lately, once ⌘K has asked for them.
+    var ended: [Entry]?
     var found: (text: String, lines: [(Int, String)]?) = ("", nil)
     var window: NSWindow!
     let stage = Stage()
@@ -69,10 +71,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         keys.onPress = { [weak self] in $0 == .card ? self?.card.call() : self?.quick.toggle() }
         keys.start()
         quick.onKey = { [weak self] in self?.guardTyping() }
-        notifier.first = { [weak self] s, other in
+        notifier.first = { [weak self] s, away, other in
             guard let self else { return }
-            let told = { if self.world.layout.on("notify") { other() } }
-            if self.world.layout.on("cards"), s.doing.blocked { self.card.offer(s, else: told) } else { told() }
+            let told = { if away, self.world.layout.on("notify") { other() } }
+            // Read and left alone a moment ago: they know.
+            if !away, let v = self.visited[s.id], v >= s.since ?? 0 { return }
+            if self.calls(s) { self.card.offer(s, else: told) } else { told() }
         }
         bar = MenuBar(self)     // before the window: that may become key at once
         Ghostty.shared.onAction = { [weak self] in self?.handle($0) ?? false }
@@ -141,10 +145,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             strip.topAnchor.constraint(equalTo: host.topAnchor), strip.bottomAnchor.constraint(equalTo: stage.topAnchor),
             strip.leadingAnchor.constraint(equalTo: stage.leadingAnchor), strip.trailingAnchor.constraint(equalTo: host.trailingAnchor),
         ])
-        if Ghostty.shared.background.alphaComponent < 1 {
-            window.isOpaque = false
-            window.backgroundColor = .white.withAlphaComponent(0.001)
-        }
+        glaze()
         window.appearance = NSAppearance(named: .darkAqua)
         window.center()
         if Updater.background {
@@ -167,6 +168,43 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         peek.tint = palette.tone
         listen()
         startTest()
+    }
+
+    /// See-through, if the person's Ghostty is.
+    private func glaze() {
+        let clear = Ghostty.shared.background.alphaComponent < 1
+        guard clear == window.isOpaque else { return }
+        window.isOpaque = !clear
+        window.backgroundColor = clear ? .white.withAlphaComponent(0.001) : .windowBackgroundColor
+    }
+
+    /// Their Ghostty settings, read again.
+    @objc func reloadGhostty() {
+        let wrong = Ghostty.shared.reload()
+        glaze()
+        if !window.isOpaque { ghostty_set_window_background_blur(Ghostty.shared.app, Unmanaged.passUnretained(window).toOpaque()) }
+        header.wash.recolour()
+        stage.recolour()
+        for p in [peek, quick] as [Frame] { p.recolour() }
+        refresh()
+        card.note.show(wrong == nil ? "Ghostty settings read again" : "Something in them is wrong", wrong ?? "", tint)
+    }
+
+    private var typing: TerminalView? { NSApp.keyWindow?.firstResponder as? TerminalView ?? stage.current?.term }
+    @objc func bigger() { typing?.act("increase_font_size:1") }
+    @objc func smaller() { typing?.act("decrease_font_size:1") }
+    @objc func normalSize() { typing?.act("reset_font_size") }
+
+    /// How long somebody waits or works is said in minutes, so that often it
+    /// is written anew; not for a window nobody sees.
+    private var clock: Timer?
+    private func pace() {
+        guard clock == nil, window.isVisible, stage.onScreen, world.sessions.contains(where: { $0.doing.needs || $0.doing == .working }) else { return }
+        clock = .scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
+            self?.clock = nil
+            self?.refresh()
+        }
+        clock?.tolerance = 10
     }
 
     // MARK: what is shown
@@ -192,13 +230,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         mend()
+        // Marked from the command line, under their eyes.
+        if let f = focused, isSeen(f), session(f)?.marked ?? false, !(was.sessions.first { $0.id == f }?.marked ?? false) { here = f }
         refresh()
         if let id = peek.session { peek.update(session(id), session(id).map(look) ?? .init()) }
         quick.renew()
         card.update()
         // Without a connection nobody has stopped waiting.
-        if connected { notifier.update(wanting(world.sessions).filter { !isSeen($0.id) && !outside.contains($0.id) }, on: world.layout.on("notify") || world.layout.on("cards"),
-                        away: { [weak self] in !(self?.window.isKeyWindow ?? false) }, still: { [weak self] in self?.session($0) }) }
+        if connected { notifier.update(wanting(world.sessions).filter { !inView($0.id) && !outside.contains($0.id) }, on: ["notify", "cards", "replies"].contains(where: world.layout.on),
+                        away: { [weak self] in !(self?.inFront ?? false) }, still: { [weak self] in self?.inView($0) ?? true ? nil : self?.session($0) }) }
     }
 
     /// A terminal can lose its connection, as when the service was started
@@ -223,7 +263,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             opened = nil
             world = veiled(raw)
         }
-        if asked { moves += 1 }
+        if asked {
+            moves += 1
+            card.arrived(t?.sessions ?? [])
+        }
         // They want it here now.
         if asked, let p = peek.session, t?.sessions.contains(p) ?? false { peek.close() }
         if asked, let q = quick.session, t?.sessions.contains(q) ?? false { quick.leave() }
@@ -235,6 +278,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stage.tint = tint
         stage.show(t, focus: focus ?? lastSession[t?.id ?? 0].flatMap { t!.sessions.contains($0) ? $0 : nil })
         if let t, let f = focused { lastSession[t.id] = f }
+        if here != focused { here = nil }
         seen()
         refresh(step)
         sidebar.reveal()
@@ -245,6 +289,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func focus(_ id: Int) {
         if let t = tab { lastSession[t.id] = id }
+        if here != id { here = nil }
         seen()
         refresh()
     }
@@ -290,13 +335,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bar.update(waiting: world.layout.on("menubar") ? waiting : 0)
         NSApp.dockTile.badgeLabel = waiting > 0 && world.layout.on("dock") ? String(waiting) : nil
         seen()
+        pace()
     }
+
+    /// For the self-test, whose window is never in front.
+    var posed: Bool?
+    /// Where the keyboard is, or a card over it that was just answered.
+    var inFront: Bool { posed ?? (window.isKeyWindow || (NSApp.isActive && card.isKey)) }
+    /// Its terminal is there to be read, in this part or another.
+    func inView(_ id: Int) -> Bool {
+        isSeen(id) || (inFront && window.isVisible && !stage.locked && (stage.zoomed ? focused == id : tab?.sessions.contains(id) ?? false))
+    }
+    /// Whether it comes with a card by itself.
+    func calls(_ s: Session) -> Bool { (s.doing.blocked && world.layout.on("cards")) || (s.wonders && world.layout.on("replies")) }
 
     func isSeen(_ id: Int) -> Bool { (window.isKeyWindow || Controller.test != nil) && focused == id }
 
     /// How a session looks: what just finished under someone's eyes is not news.
     func look(_ s: Session) -> StateView.Look {
-        let d = s.doing == .done && isSeen(s.id) ? .idle : s.doing
+        let d = s.doing == .done && isSeen(s.id) && !(s.marked ?? false) ? .idle : s.doing
         return .init(doing: d, muted: d.needs ? !s.attention : world.layout.mute(s.id) == "all", progress: s.progress, busy: s.kind == .shell && s.busy)
     }
 
@@ -304,6 +361,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let f = focused, let s = session(f), isSeen(f) else { return }
         visit += 1
         visits[f] = visit
+        visited[f] = Int(Date().timeIntervalSince1970)
+        // What was marked here waits until they come back to it.
+        if here == f { return }
         if s.doing == .done || s.doing == .error, told[f] != s.since {
             told[f] = s.since
             Service.change(["seen", String(f)])
@@ -316,6 +376,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ($0.doing.blocked ? 0 : 1, visits[$0.id] ?? 0, $0.since ?? 0) < ($1.doing.blocked ? 0 : 1, visits[$1.id] ?? 0, $1.since ?? 0)
         }
     }
+
+    /// Whoever has a question that can be answered from here, as `blocked`.
+    func calling() -> [Session] { wanting(world.sessions).filter { calls($0) && !inView($0.id) && !outside.contains($0.id) } }
 
     func waiting(here: Bool) -> [Session] {
         let mine = Set(current?.sessions ?? [])
@@ -396,7 +459,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         start(Folder(s.cwd), agent, ["split": id, "down": down])
     }
 
-    func start(_ folder: Folder, _ agent: Agent, _ place: [String: Any]) {
+    func start(_ folder: Folder, _ agent: Agent, _ place: [String: Any], task: String = "") {
         // At the size it will have, so nothing has to be drawn twice.
         var size = stage.current?.term.grid ?? Controller.defaults.string(forKey: "grid")
         if place["split"] == nil, !(tab?.isSplit ?? false), let size { Controller.defaults.set(size, forKey: "grid") }
@@ -406,7 +469,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         present(nil)
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = Service.new(in: folder.path, agent: agent, size: size, place: place)
+            let r = Service.new(in: folder.path, agent: agent, size: size, place: place, task: task)
             DispatchQueue.main.async {
                 if let id = Int(r.out), r.code == 0 {
                     self.wanted = id
@@ -468,9 +531,32 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func previousSpace() { stepSpace(-1) }
     /// Those that are muted too: the person asks.
     func asking() -> Session? { blocked().first ?? world.sessions.first { $0.doing.blocked && !isSeen($0.id) && !outside.contains($0.id) } }
-    @objc func nextHere() { if let s = waiting(here: true).first { select(session: s.id) } else { NSSound.beep() } }
-    @objc func nextElsewhere() { if let s = waiting(here: false).first { select(session: s.id) } else { NSSound.beep() } }
-    @objc func answerNext() { if let s = blocked().first { answer(s.id) } else { NSSound.beep() } }
+    @objc func nextHere() {
+        if let s = waiting(here: true).first { return select(session: s.id) }
+        let n = waiting(here: false).count
+        card.note.show("Nobody else waits in this space", n > 0 ? "\(n) in other spaces  ·  ⌥⌘U" : "", tint)
+    }
+    @objc func nextElsewhere() {
+        if let s = waiting(here: false).first { return select(session: s.id) }
+        let n = waiting(here: true).count
+        card.note.show("Nobody waits in another space", n > 0 ? "\(n) in this one  ·  ⇧⌘U" : "", tint)
+    }
+    /// A question first, then whoever is finished: what it said can be answered too.
+    @objc func answerNext() {
+        if let s = blocked().first ?? calling().first ?? wanting(world.sessions).first(where: { $0.talks && !inView($0.id) && !outside.contains($0.id) }) { answer(s.id) } else { card.nobody() }
+    }
+    /// The banner: on a card if it has something to say, or else there.
+    func answerElsewhere() {
+        guard let s = waiting(here: false).first else { return }
+        if s.doing.blocked || s.talks { answer(s.id) } else { select(session: s.id) }
+    }
+    /// Its sign again until they come back to it.
+    @objc func markSession() {
+        guard !stray(), let f = focused, let s = session(f) else { return }
+        if s.marked ?? false { here = nil; return Service.change(["seen", String(f)]) }
+        here = f
+        Service.change(["mark", String(f)])
+    }
     @objc func quickTerminal() { quick.toggle() }
     @objc func callCard() { card.call() }
     /// Those that cannot go on without an answer and are not in view.
@@ -487,6 +573,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func findNext() { stage.search.step(false) }
     @objc func findPrevious() { stage.search.step(true) }
 
+    /// Marked while in view, so that is not yet the time to clear it.
+    private var here: Int?
+    /// When each was in view last, in seconds since 1970.
+    private var visited: [Int: Int] = [:]
+
     var hidden = false      // for the self-test: as if behind other windows
 
     /// What it asks, on a card; or its terminal, if a card cannot say it.
@@ -494,7 +585,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if stage.focused == id, window.isKeyWindow, !hidden { return }
         // Not over other apps, whoever looks at them.
         if isPrivate(id) { return present(id) }
-        if world.layout.on("cards"), session(id)?.doing.blocked ?? false { card.open(id) } else { look(into: id) }
+        guard let s = session(id) else { return }
+        if (s.doing.blocked && world.layout.on("cards")) || s.talks { card.open(id) } else { look(into: id) }
     }
 
     /// The main window lets go of it, as a session shows in one place at a time.
@@ -535,10 +627,31 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// The one that ended last, or the one with this key.
+    func reopen(_ key: Int? = nil) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Service.run(["reopen"] + (key.map { [String($0)] } ?? []), env: Service.terminal)
+            DispatchQueue.main.async { [self] in
+                guard r.code == 0, let id = Int(r.out) else { return card.note.show("Nothing to reopen", r.out.replacingOccurrences(of: "gmux: ", with: ""), tint) }
+                present(nil)
+                wanted = id
+                update(world)
+            }
+        }
+    }
+    @objc func reopenLast() { reopen() }
+
+    /// Another one beside it, which knows the same conversation.
+    func fork(_ id: Int) {
+        Service.change(["fork", String(id)]) { [self] new in
+            wanted = new
+            update(world)
+        }
+    }
+
     func showChanges(_ s: Session) {
-        let line = "(git -c color.status=always status -sb; echo; git diff --color=always HEAD) | less -R"
         let place = String(decoding: (try? JSONSerialization.data(withJSONObject: ["split": s.id])) ?? Data(), as: UTF8.self)
-        Service.change(["new", "-n", "changes", "-C", s.cwd, "--place", place, "--", "/bin/sh", "-c", line]) { id in
+        Service.change(["new", "-n", "changes", "-C", s.cwd, "--place", place, "--", "/bin/bash", (Bundle.main.resourcePath ?? "") + "/shell/changes.sh"]) { id in
             self.wanted = id
             self.update(self.world)
         }
@@ -588,6 +701,30 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case GHOSTTY_ACTION_GOTO_TAB:
             let n = Int(a.action.goto_tab.rawValue), all = current?.tabs ?? []
             if n == -1 { step(-1) } else if n == -2 { step(1) } else if n == -3, let t = all.last { show(t, nil) } else if all.indices.contains(n - 1) { show(all[n - 1], nil) }
+        case GHOSTTY_ACTION_GOTO_SPLIT:
+            if stray() { return true }
+            switch a.action.goto_split {
+            case GHOSTTY_GOTO_SPLIT_LEFT: paneLeft()
+            case GHOSTTY_GOTO_SPLIT_RIGHT: paneRight()
+            case GHOSTTY_GOTO_SPLIT_UP: paneUp()
+            case GHOSTTY_GOTO_SPLIT_DOWN: paneDown()
+            default:
+                let all = tab?.sessions ?? [], by = a.action.goto_split == GHOSTTY_GOTO_SPLIT_PREVIOUS ? -1 : 1
+                if all.count > 1, let i = all.firstIndex(where: { $0 == focused }) { stage.focus(all[(i + by + all.count) % all.count]) }
+            }
+        case GHOSTTY_ACTION_RESIZE_SPLIT:
+            if stray() { return true }
+            switch a.action.resize_split.direction {
+            case GHOSTTY_RESIZE_SPLIT_LEFT: stage.grow(-1, 0)
+            case GHOSTTY_RESIZE_SPLIT_RIGHT: stage.grow(1, 0)
+            case GHOSTTY_RESIZE_SPLIT_UP: stage.grow(0, -1)
+            default: stage.grow(0, 1)
+            }
+        case GHOSTTY_ACTION_EQUALIZE_SPLITS: if !stray(), let t = tab { Service.edit("even", ["id": t.id]) }
+        case GHOSTTY_ACTION_TOGGLE_SPLIT_ZOOM: if !stray() { zoom() }
+        // Ghostty calls from inside the surface that would go.
+        case GHOSTTY_ACTION_CLOSE_TAB: DispatchQueue.main.async { self.endTab() }
+        case GHOSTTY_ACTION_TOGGLE_FULLSCREEN: if !stray() { window.toggleFullScreen(nil) }
         default: return false
         }
         return true
@@ -658,7 +795,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     // What happened while it was out of sight.
     func windowDidDeminiaturize(_: Notification) { update(world) }
-    func applicationDidResignActive(_: Notification) { menus.close() }
+    func applicationDidResignActive(_: Notification) {
+        menus.close()
+        here = nil
+    }
     func applicationDidUnhide(_: Notification) { update(world) }
     func windowDidChangeScreen(_: Notification) { stage.panes.forEach { $0.term.moved() } }
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
@@ -686,18 +826,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         keys.items = [.card: toCard, .quick: toQuick]
         add("gmux", [
             item("About gmux", #selector(about), ""), item("Check for Updates…", #selector(checkForUpdates), ""), .separator(),
-            item("Command Palette…", #selector(commands), "k"), item("Settings…", #selector(settings), ","), .separator(), item("Hide gmux", #selector(NSApplication.hide), "h"),
+            item("Command Palette…", #selector(commands), "k"), item("Settings…", #selector(settings), ","), item("Reload Ghostty Settings", #selector(reloadGhostty), ",", [.command, .shift]), .separator(), item("Hide gmux", #selector(NSApplication.hide), "h"),
             item("Close to Menu Bar", #selector(closeToMenuBar), "q"), item("Quit gmux, Keep Sessions Running", #selector(NSApplication.terminate), ""), item("Quit gmux Completely…", #selector(quitCompletely), "q", [.command, .option]),
         ])
         add("Session", [
             item("New Session…", #selector(newSession), "t"), item("Split Right", #selector(splitRight), "d"), item("Split Down", #selector(splitDown), "d", [.command, .shift]), .separator(),
+            item("Reopen Ended Session", #selector(reopenLast), "t", [.command, .shift]), item("Mark as Waiting, or Not", #selector(markSession), "m", [.command, .shift]),
             item("Make Private, Lock or Unlock", #selector(lockTab), "l"), .separator(),
             item("End Session", #selector(endSession), "w"), item("End Whole Split", #selector(endTab), "w", [.command, .shift]),
             item("End All in This Space…", #selector(endSpace), ""), item("End All Sessions…", #selector(endAll), "w", [.command, .option]),
         ])
         add("Edit", [item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll), "a"), .separator(),
                      item("Find…", #selector(find), "f"), item("Find Next", #selector(findNext), "g"), item("Find Previous", #selector(findPrevious), "g", [.command, .shift]), .separator(),
-                     item("Name and Colour…", #selector(nameIt), "r"), item("Name and Colour of the Space…", #selector(nameSpace), "r", [.command, .shift])])
+                     item("Name and Colour…", #selector(nameIt), "r"), item("Name and Colour of the Space…", #selector(nameSpace), "r", [.command, .shift]), .separator(),
+                     item("Bigger Text", #selector(bigger), "+"), item("Smaller Text", #selector(smaller), "-"), item("Normal Text", #selector(normalSize), "0")])
         add("Space", [
             item("New Space…", #selector(addSpace), "n", [.command, .shift]), item("Next Space", #selector(nextSpace), right, [.command, .option, .control]), item("Previous Space", #selector(previousSpace), left, [.command, .option, .control]), .separator(),
         ] + (1...9).map { item("Space \($0)", #selector(gotoSpace(_:)), String($0), .control, tag: $0 - 1) })

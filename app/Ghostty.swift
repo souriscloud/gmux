@@ -20,8 +20,18 @@ final class Ghostty {
     func keep(_ n: Int) {
         guard n != lines else { return }
         lines = n
-        config = Ghostty.settings(n)
-        ghostty_app_update_config(app, config)
+        reload()
+    }
+
+    /// Reads the person's file again, for the open terminals too; says what is wrong in it.
+    @discardableResult
+    func reload() -> String? {
+        guard let new = Ghostty.settings(lines) else { return nil }
+        let old = config
+        config = new
+        ghostty_app_update_config(app, new)
+        if let old { ghostty_config_free(old) }
+        return ghostty_config_diagnostics_count(new) == 0 ? nil : ghostty_config_get_diagnostic(new, 0).message.map { String(cString: $0) }
     }
 
     /// Before the service has said anything.
@@ -112,16 +122,21 @@ final class Ghostty {
     func darken() { ghostty_app_set_color_scheme(app, GHOSTTY_COLOR_SCHEME_DARK) }
 
     /// As in the person's Ghostty config, see-through if that is.
-    private(set) lazy var background: NSColor = {
+    var background: NSColor {
+        if let colour { return colour }
         let c: ghostty_config_color_s = value("background", ghostty_config_color_s()), opacity: Double = value("background-opacity", 1.0)
-        return NSColor(red: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: opacity)
-    }()
+        let new = NSColor(red: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: opacity)
+        colour = new
+        return new
+    }
+    /// Until the settings are read again.
+    private var colour: NSColor?
 
     /// Behind white text, whatever the terminals look like.
-    private(set) lazy var dark: NSColor = {
+    var dark: NSColor {
         let b = background
         return 0.3 * b.redComponent + 0.59 * b.greenComponent + 0.11 * b.blueComponent < 0.5 ? b : NSColor(white: 0.13, alpha: 1)
-    }()
+    }
 
     /// Files on a pasteboard as a shell wants to read them.
     static func paths(_ p: NSPasteboard) -> String? {
@@ -166,8 +181,16 @@ final class Ghostty {
             if target.tag == GHOSTTY_TARGET_SURFACE { ghostty_surface_update_config(target.target.surface, shared.config) } else { ghostty_app_update_config(shared.app, shared.config) }
             return true
         }
+        if action.tag == GHOSTTY_ACTION_RELOAD_CONFIG {
+            DispatchQueue.main.async { controller.reloadGhostty() }
+            return true
+        }
         if action.tag == GHOSTTY_ACTION_CONFIG_CHANGE {
-            if target.tag == GHOSTTY_TARGET_APP, let c = ghostty_config_clone(action.action.config_change.config) { shared.seen = c }
+            if target.tag == GHOSTTY_TARGET_APP, let c = ghostty_config_clone(action.action.config_change.config) {
+                if let old = shared.seen { ghostty_config_free(old) }
+                shared.seen = c
+                shared.colour = nil
+            }
             return true
         }
         if action.tag == GHOSTTY_ACTION_MOUSE_SHAPE {
@@ -177,8 +200,10 @@ final class Ghostty {
         if action.tag == GHOSTTY_ACTION_OPEN_URL {
             let u = action.action.open_url
             let s = String(decoding: UnsafeRawBufferPointer(start: u.url, count: Int(u.len)), as: UTF8.self)
-            guard let url = URL(string: s), ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return false }
-            return NSWorkspace.shared.open(url)
+            // Always taken: what is not, Ghostty gives to `open`, which starts programs.
+            let from = target.tag == GHOSTTY_TARGET_SURFACE ? view(ghostty_surface_userdata(target.target.surface))?.session : nil
+            DispatchQueue.main.async { Links.open(s, in: from.flatMap(controller.session)?.cwd ?? "/", controller.tint) }
+            return true
         }
         if action.tag == GHOSTTY_ACTION_SET_TITLE, target.tag == GHOSTTY_TARGET_SURFACE, let t = action.action.set_title.title {
             // The connector says when the session's picture is complete.

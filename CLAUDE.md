@@ -46,6 +46,8 @@ tests/quit.sh gmux.app          # quitting completely leaves nothing, and all co
 tests/install.sh gmux.app       # the disk image: installs, updates, ejects itself
 tests/control.py [gmux.app]     # everything by program; approvals stay with the person
 tests/walk.sh gmux.app          # the app walks through its features by itself
+tests/reply.py [names]           # answers to last words, reopen, fork, tasks, with made-up agents
+tests/cards.py gmux.app [-v]     # cards that come by themselves, links, text size
 ```
 
 - `tests/e2e.py` and the soak tests use `target/release/gmux`: build it first.
@@ -89,6 +91,8 @@ another service to take over.
 | `app/Sidebar.swift`, `Header.swift`, `State.swift` | list, title bar, signs |
 | `app/Palette.swift`, `Commands.swift`, `Typed.swift` | ⌘K: panel, commands, written commands |
 | `…/ask.rs` | what Claude or Codex asks, read from its screen and Claude's hook; samples in `crates/gmux/tests/asks` |
+| `…/said.rs` | what Claude or Codex wrote last, and whether it asks |
+| `app/Links.swift` | what a click on a path or link opens; never a program |
 | `app/Private.swift` | private tabs: what is hidden, the veil, Touch ID |
 | `app/Card.swift`, `Quick.swift` | answer card; quick terminal and the system-wide shortcuts |
 | `app/Peek.swift`, `Style.swift`, `MenuBar.swift` | small window and notifications, name and colour, menu bar |

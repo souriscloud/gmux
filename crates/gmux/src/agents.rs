@@ -105,29 +105,99 @@ pub fn shell() -> String {
 /// An agent the way it would run if typed into a new terminal window, in its
 /// `conversation` if there is one.
 pub fn command(agent: &str, conversation: &str, options: &[String], carry_on: bool, settings: Option<&Path>) -> io::Result<Vec<String>> {
+    line(agent, conversation, options, if carry_on && !conversation.is_empty() { CARRY_ON } else { "" }, false, settings)
+}
+
+/// A new one with its first task, if there is one.
+pub fn first(agent: &str, options: &[String], words: &str, settings: Option<&Path>) -> io::Result<Vec<String>> {
+    line(agent, "", options, words, false, settings)
+}
+
+/// Another one that knows all of this conversation, and leaves it as it is.
+pub fn fork(agent: &str, conversation: &str, options: &[String], settings: Option<&Path>) -> io::Result<Vec<String>> {
+    if !["claude", "codex"].contains(&agent) || !is_id(conversation) {
+        return Err(io::Error::other("only a conversation of Claude or Codex can be forked, once it has begun"));
+    }
+    line(agent, conversation, options, "", true, settings)
+}
+
+fn line(agent: &str, conversation: &str, options: &[String], words: &str, fork: bool, settings: Option<&Path>) -> io::Result<Vec<String>> {
     let shell = shell();
-    let more = if carry_on { format!(" {}", meter::quoted(CARRY_ON.as_ref())) } else { String::new() };
+    // After the dashes nothing is an option, whatever it begins with.
+    let more = if words.is_empty() { String::new() } else { format!(" -- {}", meter::quoted(words.as_ref())) };
+    let asked = if words.is_empty() { String::new() } else { format!(" --prompt-interactive {}", meter::quoted(words.as_ref())) };
+    // As they are, if no shell can mistake them.
+    let plain = |o: &str| o.starts_with('-') && o.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let mut set: String = options.iter().map(|o| if plain(o) { format!(" {o}") } else { format!(" {}", meter::quoted(o.as_ref())) }).collect();
     let known = !conversation.is_empty();
     let line = match agent {
         "shell" | "" => return Ok(vec![shell, "-l".into()]),
         "claude" => {
-            let plain = |o: &str| o.starts_with("--") && o.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-            let mut set: String = options.iter().map(|o| if plain(o) { format!(" {o}") } else { format!(" {}", meter::quoted(o.as_ref())) }).collect();
             // Theirs count more than our numbers.
             if let Some(p) = settings.filter(|_| !options.iter().any(|o| o.starts_with("--settings"))) {
                 set += &format!(" --settings {}", meter::quoted(p));
             }
-            if known { format!("claude{set} --resume {conversation}{more}") } else { format!("claude{set}") }
+            let fork = if fork { " --fork-session" } else { "" };
+            if known { format!("claude{set} --resume {conversation}{fork}{more}") } else { format!("claude{set}{more}") }
         }
-        "codex" if known => format!("codex resume {conversation}{more}"),
-        "agy" if known && carry_on => format!("agy --conversation {conversation} --prompt-interactive{more}"),
-        "agy" if known => format!("agy --conversation {conversation}"),
-        "cursor" if known => format!("cursor-agent --resume {conversation}{more}"),
-        "codex" | "agy" => agent.into(),
-        "cursor" => "cursor-agent".into(),
+        "codex" if known => format!("codex {}{set} {conversation}{more}", if fork { "fork" } else { "resume" }),
+        "agy" if known => format!("agy{set} --conversation {conversation}{asked}"),
+        "cursor" if known => format!("cursor-agent{set} --resume {conversation}{more}"),
+        "codex" => format!("codex{set}{more}"),
+        "agy" => format!("agy{set}{asked}"),
+        "cursor" => format!("cursor-agent{set}{more}"),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown agent {agent}"))),
     };
     Ok(vec![shell, "-l".into(), "-i".into(), "-c".into(), line])
+}
+
+/// The options that Codex, Cursor or Antigravity was started with and that it
+/// takes again when it goes on, and whether that is all of them. What may hold
+/// a secret or is not known here is left out. For Claude see `fresh::options`.
+pub fn options(agent: &str, argv: &[String]) -> (Vec<String>, bool) {
+    let (alone, one, gone): (&[&str], &[&str], &[&str]) = match agent {
+        "codex" => (
+            &["--oss", "--search", "--no-alt-screen", "--no-daemon", "--strict-config", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox"],
+            &["-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "-C", "--cd", "--add-dir", "--local-provider", "--enable", "--disable"],
+            &["--last", "--all", "-i", "--image", "--"],
+        ),
+        "cursor" => (
+            &["--plan", "-f", "--force", "--yolo", "--auto-review", "--approve-mcps", "--trust"],
+            &["--mode", "--model", "--sandbox", "--workspace", "--add-dir", "--plugin-dir"],
+            &["--continue", "--resume", "--"],
+        ),
+        "agy" => (
+            &["--dangerously-skip-permissions", "--sandbox", "--server", "--no-server", "--remote-control"],
+            &["--add-dir", "--agent", "--effort", "--mode", "--model", "--project"],
+            &["-c", "--continue", "--conversation", "-r", "--resume", "-i", "--prompt-interactive", "--"],
+        ),
+        _ => return Default::default(),
+    };
+    let (mut out, mut whole) = (Vec::new(), true);
+    let fine = |v: &str| !v.contains(['{', '\n']);
+    let mut rest = argv.iter().skip(1);
+    while let Some(a) = rest.next() {
+        // What it was asked first must not be asked again, and may look like anything.
+        if a == "--" {
+            break;
+        }
+        // Its command, a conversation, or a value of what is left out.
+        if !a.starts_with('-') {
+            continue;
+        }
+        let (name, value) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v.to_string())));
+        if one.contains(&name) {
+            match value.or_else(|| rest.next().cloned()).filter(|v| fine(v)) {
+                Some(v) => out.extend([name.to_string(), v]),
+                None => whole = false,
+            }
+        } else if alone.contains(&name) && value.is_none() {
+            out.push(a.clone());
+        } else if !gone.contains(&name) {
+            whole = false;
+        }
+    }
+    (out, whole)
 }
 
 fn info(pid: i32, call: impl Fn(*mut libc::c_void, i32) -> i32, len: usize) -> Option<Vec<u8>> {
@@ -195,7 +265,15 @@ mod tests {
         let line = |a, c, on| command(a, c, &[], on, None).unwrap().pop().unwrap();
         assert_eq!(line("claude", "", true), "claude");
         assert_eq!(line("claude", ID, false), format!("claude --resume {ID}"));
-        assert!(line("codex", ID, true).starts_with(&format!("codex resume {ID} 'The terminal")));
+        assert!(line("codex", ID, true).starts_with(&format!("codex resume {ID} -- 'The terminal")));
+        assert_eq!(first("claude", &["--model".into(), "a b".into()], "it's \\ x", None).unwrap().pop().unwrap(), r"claude --model 'a b' -- 'it'\''s '\\' x'");
+        assert_eq!(fork("claude", ID, &[], None).unwrap().pop().unwrap(), format!("claude --resume {ID} --fork-session"));
+        assert!(fork("agy", ID, &[], None).is_err() && fork("codex", "x;rm", &[], None).is_err());
+        let known = |a, l: &str| { let v: Vec<String> = l.split(' ').map(String::from).collect(); let (o, w) = options(a, &v); (o.join(" "), w) };
+        assert_eq!(known("codex", "codex resume x --sandbox=read-only -m gpt fix this -i a.png"), ("--sandbox read-only -m gpt".into(), true));
+        assert_eq!(known("codex", "codex -c k=v -s read-only -- --oss"), ("-s read-only".into(), false));
+        assert_eq!(known("cursor", "cursor-agent --api-key secret --mode ask"), ("--mode ask".into(), false));
+        assert_eq!(known("agy", "agy --sandbox --mode plan -i hello"), ("--sandbox --mode plan".into(), true));
         assert_eq!(line("agy", ID, false), format!("agy --conversation {ID}"));
         assert!(command("nano", "", &[], false, None).is_err());
         assert!(!is_id("3dc2498f-64f6-40b3-8aad-5d1da531b67;rm") && is_id(ID));

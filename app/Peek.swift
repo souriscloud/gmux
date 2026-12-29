@@ -36,8 +36,10 @@ class Frame: NSPanel, NSWindowDelegate {
         }
         fill.layer?.borderWidth = 1
         fill.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        fill.layer?.backgroundColor = Ghostty.shared.background.cgColor
+        recolour()
     }
+
+    func recolour() { fill.layer?.backgroundColor = Ghostty.shared.background.cgColor }
 
     func mount(_ id: Int) {
         unmount()
@@ -168,7 +170,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// What was told of each session: its state and since when.
     private var told: [Int: String]?
     /// May show it in another way; if it does not, it calls back.
-    var first: (Session, @escaping () -> Void) -> Void = { $1() }
+    var first: (_ s: Session, _ away: Bool, _ other: @escaping () -> Void) -> Void = { $2() }
     /// What may be said of it where anybody looks.
     var tame: (Session) -> Session = { $0 }
     var onOpen: (Int) -> Void = { _ in }, onAnswer: (Int) -> Void = { _ in }
@@ -183,7 +185,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// `waiting` without what the person has in view; returns what is new.
     @discardableResult
     func update(_ waiting: [Session], on: Bool, away: @escaping () -> Bool, still: @escaping (Int) -> Session?) -> [Int] {
-        let now = Dictionary(waiting.map { ($0.id, "\($0.doing) \($0.since ?? 0)") }) { a, _ in a }
+        let now = Dictionary(waiting.map { ($0.id, "\($0.words) \($0.since ?? 0)") }) { a, _ in a }
         let was = told
         told = now
         // What waited before the app started is in the sidebar.
@@ -192,9 +194,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         if !over.isEmpty { center?.removeDeliveredNotifications(withIdentifiers: over) }
         guard on else { return [] }
         let new = waiting.filter { was[$0.id] != now[$0.id] }.map(\.id)
-        if !new.isEmpty, away() {
+        if !new.isEmpty {
             // Many states pass by themselves within a moment.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in for id in new { if away(), let s = still(id), s.attention { first(s) { self.post(s) } } } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+                for id in new { if let s = still(id), s.attention { first(s, away()) { if away() { self.post(s) } } } }
+            }
         }
         return new
     }
@@ -203,13 +207,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         guard let center else { return }
         let s = tame(s)
         let c = UNMutableNotificationContent()
-        c.title = "\(s.name) \(s.doing.words)"
+        c.title = "\(s.name) \(s.words)"
         c.body = (s.message ?? "").isEmpty ? s.hidden ?? false ? s.detail : s.kind.title + " · " + (s.title.isEmpty ? s.folder : s.title) : s.message!
         c.userInfo = ["session": s.id]
-        if s.doing.blocked {
-            c.categoryIdentifier = "blocked"
-            c.sound = .default
-        }
+        if s.doing.blocked || s.talks { c.categoryIdentifier = "blocked" }
+        if s.doing.blocked || s.wonders { c.sound = .default }
         // Asks the person the first time there is something to say.
         center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
             if ok { center.add(UNNotificationRequest(identifier: String(s.id), content: c, trigger: nil)) }

@@ -247,6 +247,10 @@ final class Stage: NSView {
         place()
     }
 
+    func recolour() {
+        for p in panes where p.split { p.bar.set(focused: p.session == focused, tint: tint, zoomed: zoomed) }
+    }
+
     func focus(_ session: Int) { if !locked, let p = pane(session) { window?.makeFirstResponder(p.term) } }
 
     func drop(_ p: Pane) {

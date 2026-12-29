@@ -33,16 +33,16 @@ extension Controller {
         return agents.map { starter($0, first, "", [:]) } + found.dropFirst().prefix(20).map { starter(like, $0, "", [:]) }
     }
 
-    private func starter(_ a: Agent, _ f: Folder, _ words: String, _ place: [String: Any], _ to: String = "") -> Entry {
+    private func starter(_ a: Agent, _ f: Folder, _ words: String, _ place: [String: Any], _ to: String = "", task: String = "") -> Entry {
         var p = place
         if p.isEmpty, let s = current { p["space"] = s.id }
         let where_ = place["split"] == nil ? "" : place["down"] as? Bool == true ? " below" : " to the right"
-        var e = Entry(a.badge(20), "\(a.title) in \(f.name)\(where_)\(to)", (f.shown as NSString).deletingLastPathComponent, .run { self.start(f, a, p) })
+        var e = Entry(a.badge(20), "\(a.title) in \(f.name)\(where_)\(to)" + (task.isEmpty ? "" : ": \(task)"), (f.shown as NSString).deletingLastPathComponent, .run { self.start(f, a, p, task: task) })
         e.complete = words + f.shown + "/"
         return e
     }
 
-    /// `[agent] [folder] [@space]`
+    /// `[agent] [folder] [@space][: task]`
     private func starts(_ rest: String, _ agent: Agent?, _ words: String, _ place: [String: Any]) -> [Entry] {
         var (rest, agent, words, place, to) = (rest, agent, words, place, "")
         if agent == nil {
@@ -52,6 +52,12 @@ extension Controller {
                 rest = part.count > 1 ? part[1] : ""
                 words += w + " "
             }
+        }
+        // What it should do first, for one that takes a task.
+        var task = ""
+        if let a = agent, a != .shell, let cut = rest.range(of: "(^|[^ ]): ", options: .regularExpression) {
+            task = rest[cut.upperBound...].trimmingCharacters(in: .whitespaces)
+            rest = rest[..<rest.index(cut.upperBound, offsetBy: -2)].trimmingCharacters(in: .whitespaces)
         }
         if let at = rest.range(of: "(^| )@\\S*$", options: .regularExpression) {
             let name = rest[at].trimmingCharacters(in: .whitespaces).dropFirst()
@@ -67,11 +73,11 @@ extension Controller {
             var seen = Set<String>()
             all = all.filter { seen.insert($0.path).inserted }
         }
-        return all.prefix(30).map { starter(agent ?? .shell, $0, words, place, to) }
+        return all.prefix(30).map { starter(agent ?? .shell, $0, words, place, to, task: task) }
     }
 
-    private func sessions(_ q: String, _ verb: String, _ f: @escaping (Session) -> Void) -> [Entry] {
-        Entry.filter(q, world.sessions.map { s in Entry(s.kind.badge(20), "\(verb) \(s.name)", s.detail, .run { f(s) }) })
+    private func sessions(_ q: String, _ verb: String, but: [Int] = [], _ f: @escaping (Session) -> Void) -> [Entry] {
+        Entry.filter(q, world.sessions.filter { !but.contains($0.id) }.map { s in Entry(s.kind.badge(20), "\(verb) \(s.name)", s.detail, .run { f(s) }) })
     }
 
     private func run(_ c: [Command], _ q: String) -> [Entry] { Entry.filter(q, c.map { Entry($0.icon, $0.title, keys: $0.keys, also: $0.also, $0.action) }) }
@@ -79,7 +85,7 @@ extension Controller {
     private func verbs() -> [Verb] {
         let l = world.layout, t = tab, s = current, f = focused
         var all = Agent.allCases.map { a in
-            Verb(names: a.words, usage: "\(a.words[0]) [folder or path] [@space]", help: "start \(a.title)") { self.starts($0, a, a.words[0] + " ", [:]) }
+            Verb(names: a.words, usage: "\(a.words[0]) [folder or path] [@space]" + (a == .shell ? "" : ": [task]"), help: "start \(a.title)") { self.starts($0, a, a.words[0] + " ", [:]) }
         }
         func side(_ names: [String], _ down: Bool, _ help: String) -> Verb {
             Verb(names: names, usage: "\(names[0]) [agent] [folder or path]", help: help) { f == nil ? [] : self.starts($0, nil, names[0] + " ", ["split": f!, "down": down]) }
@@ -102,7 +108,8 @@ extension Controller {
             },
             Verb(names: ["join", "with"], usage: "join [session]", help: "show a session next to this one") { q in
                 guard let f else { return [] }
-                return self.sessions(q, "Join") { x in Service.edit("join", ["session": x.id, "with": f, "down": false]) }.filter { !$0.title.hasSuffix(" " + (self.session(f)?.name ?? "")) || true }
+                let mine = t?.sessions ?? [f]
+                return self.sessions(q, "Join", but: mine) { x in Service.edit("join", ["session": x.id, "with": f, "down": false]) }
             },
             Verb(names: ["size"], usage: "size [percent]", help: "how much of its split this part takes") { q in
                 guard let p = Int(q.replacingOccurrences(of: "%", with: "")), (8...92).contains(p) else { return [] }

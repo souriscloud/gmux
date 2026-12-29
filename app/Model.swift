@@ -146,11 +146,24 @@ extension Session {
     var folder: String { (cwd as NSString).abbreviatingWithTildeInPath }
     /// `main ±3`
     var git: String { (branch ?? "").isEmpty ? "" : branch! + ((changes ?? 0) > 0 ? " ±\(changes!)" : "") }
+    /// It stopped with a question in its own words.
+    var wonders: Bool { doing == .done && asks ?? false && !(marked ?? false) }
+    /// Its last words can be read and answered on a card.
+    var talks: Bool { [.done, .idle].contains(doing) && [.claude, .codex].contains(kind) }
+    /// Like `doing.words`, but it knows more.
+    var words: String { marked ?? false && doing == .done ? "to come back to" : wonders ? "asks you something" : doing.words }
+    /// For how long, if that is worth a word: `12 min`.
+    var ago: String {
+        guard doing.needs || doing == .working, let since, since > 0 else { return "" }
+        let m = (Int(Date().timeIntervalSince1970) - since) / 60
+        return m < 1 ? "" : m < 60 ? "\(m) min" : m < 60 * 24 ? "\(m / 60) h" : "\(m / 1440) d"
+    }
     static let interrupted = "Interrupted by a restart"
     var detail: String {
         let m = message ?? ""
-        if hidden ?? false { return doing.needs ? doing.words.prefix(1).uppercased() + doing.words.dropFirst() + " · Private" : "Private" }
-        if doing.needs { return doing.words.prefix(1).uppercased() + doing.words.dropFirst() + (m.isEmpty ? "" : " · " + m) }
+        let now = words.prefix(1).uppercased() + words.dropFirst() + (ago.isEmpty ? "" : " · " + ago)
+        if hidden ?? false { return doing.needs ? now + " · Private" : "Private" }
+        if doing.needs { return now + (m.isEmpty ? "" : " · " + m) }
         return label + " · " + (doing == .working && !m.isEmpty ? m : title.isEmpty || title == name ? folder : title)
     }
 }

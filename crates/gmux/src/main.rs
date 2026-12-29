@@ -10,6 +10,7 @@ mod layout;
 mod meter;
 mod pipe;
 mod proto;
+mod said;
 mod service;
 mod skill;
 mod ssh;
@@ -25,7 +26,8 @@ An agent or a script? `gmux help agent` explains everything, in detail.
 
 gmux new [-n name] [-C folder] [--size COLSxROWS] [command…]
                                             start a session, print its number;
-         --agent claude|codex|cursor|agy|shell   in a login shell
+         --agent claude|codex|cursor|agy|shell [task] [-- its options]
+                                            in a login shell; --prompt <text> is a task too
          --space <name>, --split <session>, --down say where
 gmux attach <session>                       show it in this terminal
 gmux ls [--json]                            list sessions
@@ -36,6 +38,13 @@ gmux send <session> [--no-enter] [--force] [--wait] <text>
 gmux key <session> [--force] <key>…         press keys: ctrl+c up enter shift+tab f5
 gmux ask <session>                          what its agent asks for, as JSON
 gmux answer <session> <id> <number> [text]  answer that, unless something else is asked by now
+gmux said <session>                         what its agent wrote last, if it waits, as JSON
+gmux reply <session> <id> <text>            answer that, unless it has gone on since
+gmux mark <session>                         calls for you again until you were there
+gmux ended                                  sessions that ended lately, as JSON
+gmux reopen [key]                           bring one back; without a key the latest
+gmux fork <session> [--down]                a second Claude or Codex beside it that knows
+                                            the same conversation
 gmux wait <session> [--state a,b] [--text t] [--timeout secs]
                                             until it stops working, or as said
 gmux text <session> [--last N]              print its screen and scrollback
@@ -54,6 +63,7 @@ gmux ssh …                                  ssh that brings Ghostty's terminfo
                                             use it by themselves (--forget: ask all hosts anew)
 gmux mcp                                    all of this as a tool for agents, over stdio
 gmux skill [install|remove|show]            lets your agents know of gmux by themselves
+gmux dismiss                                what went wrong has been read
 gmux help agent                             how a program works gmux, in detail
 gmux dirs                                   folders to start in, recent ones first
 gmux status                                 the service: process, version, sessions, memory
@@ -72,18 +82,21 @@ fn program_file(pid: i32) -> Option<String> {
 }
 
 /// An agent the way it would run if typed into a new terminal window.
-fn login(agent: &str, place: &layout::Place) -> io::Result<Vec<String>> {
+fn login(agent: &str, place: &layout::Place, options: &[String], words: &str) -> io::Result<Vec<String>> {
+    if agent == "shell" && !(options.is_empty() && words.is_empty()) {
+        return Err(io::Error::other("a shell takes no task; leave out --agent to run a command"));
+    }
     let mut l = client::world()?.layout;
     let mut env: std::collections::BTreeMap<_, _> = std::env::vars().collect();
     env.extend(l.target(place).map(|s| s.env.clone()).unwrap_or_default());
     let settings = (agent == "claude").then(|| meter::settings(&agents::Homes::new(&env).claude, &l)).flatten();
-    agents::command(agent, "", &[], false, settings.as_deref())
+    agents::first(agent, options, words, settings.as_deref())
 }
 
 fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{m}\n\n{HELP}"));
     let first = args.next();
-    if ["text", "screen", "ask", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help"].contains(&first.as_deref().unwrap_or("help")) {
+    if ["text", "screen", "ask", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help", "said", "ended"].contains(&first.as_deref().unwrap_or("help")) {
         // `gmux text 3 | head` ends quietly, as everywhere.
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
@@ -101,7 +114,7 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
             let (mut name, mut cwd, mut command, mut size) = (None, std::env::current_dir()?, Vec::new(), client::size());
             // Started from inside a session: in the same space.
             let mut hold = false;
-            let mut agent = None;
+            let (mut agent, mut words, mut plain) = (None, None, 0);
             let mut place = layout::Place { near: std::env::var("GMUX_SESSION").ok().and_then(|s| s.parse().ok()), ..Default::default() };
             while let Some(a) = args.next() {
                 match a.as_str() {
@@ -118,7 +131,8 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
                         let s = l.spaces.iter().find(|s| s.name.eq_ignore_ascii_case(&n) || s.id.to_string() == n);
                         place = layout::Place { space: Some(s.ok_or_else(|| bad(&format!("no space {n}")))?.id), ..Default::default() };
                     }
-                    "--split" => place.split = Some(args.next().and_then(|s| s.parse().ok()).ok_or_else(|| bad("--split needs a session's number"))?),
+                    "--split" => place.split = Some(control::info(&args.next().ok_or_else(|| bad("--split needs a session"))?)?.id),
+                    "--prompt" => words = Some(args.next().ok_or_else(|| bad("--prompt needs a text"))?),
                     "--down" => place.down = true,
                     "--size" => {
                         let v = args.next().unwrap_or_default();
@@ -129,12 +143,24 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
                     _ => {
                         command.push(a);
                         command.extend(args.by_ref());
+                        // Up to the dashes it is a task, if this is for an agent.
+                        plain = command.iter().position(|c| c == "--").unwrap_or(command.len());
                     }
                 }
             }
             if let Some(a) = agent {
                 hold = a != "shell";
-                command = login(&a, &place)?;
+                let mut options = command.split_off(plain);
+                options.drain(..usize::from(options.first().is_some_and(|o| o == "--")));
+                if command.first().is_some_and(|c| c.starts_with('-')) {
+                    return Err(bad(&format!("{} is not for gmux; what is for the agent goes after --", command[0])));
+                }
+                if words.is_some() && !command.is_empty() {
+                    return Err(bad("the task is there twice"));
+                }
+                command = login(&a, &place, &options, &words.unwrap_or_else(|| command.join(" ")))?;
+            } else if words.is_some() {
+                return Err(bad("--prompt needs --agent"));
             }
             if command.is_empty() {
                 command = vec![std::env::var("SHELL").unwrap_or("/bin/zsh".into()), "-l".into()];
@@ -225,6 +251,28 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
             let id = args.next().ok_or_else(|| bad("the answer to what? `gmux ask` prints an id"))?;
             let choice = args.next().and_then(|n| n.parse().ok()).ok_or_else(|| bad("which answer? a number"))?;
             client::ask(&Request::Answer { session, id, choice, text: args.collect::<Vec<_>>().join(" ") })?;
+        }
+        Some("said") => {
+            let session = args.next().ok_or_else(|| bad("which session?"))?;
+            match client::ask(&Request::Said { session })?.value {
+                Some(v) => control::print(&v)?,
+                None => return Err(io::Error::other("it does not wait with a message on its screen")),
+            }
+        }
+        Some("reply") => {
+            let session = args.next().ok_or_else(|| bad("which session?"))?;
+            let id = args.next().ok_or_else(|| bad("the reply to what? `gmux said` prints an id"))?;
+            client::ask(&Request::Reply { session, id, text: args.collect::<Vec<_>>().join(" ") })?;
+        }
+        Some("mark") => drop(client::ask(&Request::Mark { session: args.next().ok_or_else(|| bad("which session?"))? })?),
+        Some("ended") => control::print(&client::ask(&Request::Ended)?.value.unwrap_or_default())?,
+        Some("reopen") => {
+            let key = args.next().map(|k| k.parse().map_err(|_| bad("reopen needs a key from `gmux ended`, or nothing"))).transpose()?;
+            println!("{}", client::ask(&Request::Reopen { key })?.id.unwrap_or(0));
+        }
+        Some("fork") => {
+            let session = args.next().ok_or_else(|| bad("which session?"))?;
+            println!("{}", client::ask(&Request::Fork { session, down: args.next().as_deref() == Some("--down") })?.id.unwrap_or(0));
         }
         Some("key") => {
             let mut keys: Vec<String> = args.collect();

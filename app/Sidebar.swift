@@ -79,7 +79,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scroll.scrollerStyle = .overlay
         scroll.automaticallyAdjustsContentInsets = false
         scroll.onSwipe = { [weak c] in if c?.world.layout.on("swipe") ?? false { c?.stepSpace($0) } }
-        elsewhere.onPress = { [weak c] in c?.nextElsewhere() }
+        elsewhere.onPress = { [weak c] in c?.answerElsewhere() }
 
         name.font = .systemFont(ofSize: 13, weight: .bold)
         name.lineBreakMode = .byTruncatingTail
@@ -502,8 +502,8 @@ final class SideCell: NSTableCellView {
             needsLayout = true
         }
         close.toolTip = r.kind == .group ? "End the group's sessions" : r.kind == .split ? "End all \(live.count) sessions" : "End session"
-        toolTip = one.map { r.kind == .tab || r.kind == .pane ? "\($0.name)\n\($0.detail)\n" + ($0.hidden ?? false ? "" : "\($0.folder)\n") + $0.doing.words + ($0.context.map { ", context \($0)% full" } ?? "") + ($0.git.isEmpty ? "" : "\n" + $0.git) : nil } ?? nil
-        setAccessibilityLabel([title, sub, look.doing == .idle ? "" : look.doing.words].filter { !$0.isEmpty }.joined(separator: ", "))
+        toolTip = one.map { r.kind == .tab || r.kind == .pane ? "\($0.name)\n\($0.detail)\n" + ($0.hidden ?? false ? "" : "\($0.folder)\n") + $0.words + ($0.ago.isEmpty ? "" : " for \($0.ago)") + ($0.context.map { ", context \($0)% full" } ?? "") + ($0.git.isEmpty ? "" : "\n" + $0.git) : nil } ?? nil
+        setAccessibilityLabel([title, sub, look.doing == .idle ? "" : one?.doing == look.doing ? one!.words : look.doing.words].filter { !$0.isEmpty }.joined(separator: ", "))
         if row != r {
             row = r
             needsLayout = true

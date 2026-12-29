@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import UniformTypeIdentifiers
 
 /// Everything that can be done, once: ⌘K and the right-click menus show the same list.
@@ -35,10 +36,27 @@ extension Controller {
     }
 
     private func going() -> [Command] {
+        let back = Page("Reopen") { [self] q in
+            if ended == nil {
+                ended = []
+                Service.ask(["do": "ended"]) { [weak self] r in
+                    self?.ended = (r?["value"] as? [[String: Any]])?.compactMap { e in
+                        guard let key = e["key"] as? Int, let name = e["name"] as? String else { return nil }
+                        let a = Agent(rawValue: e["agent"] as? String ?? "") ?? .shell, at = (e["at"] as? Int).map { RelativeDateTimeFormatter().localizedString(for: Date(timeIntervalSince1970: Double($0)), relativeTo: Date()) }
+                        return Entry(a.badge(20), name, [(e["cwd"] as? String).map { ($0 as NSString).abbreviatingWithTildeInPath }, at].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "), .run { self?.reopen(key) })
+                    } ?? []
+                    self?.palette.reload(keep: true)
+                }
+            }
+            return Entry.filter(q, ended ?? [])
+        }
+        ended = nil
         let cut = world.sessions.filter { $0.message == Session.interrupted && $0.kind != .shell }
         return [Command("bell.badge", "Next Waiting Here", "⇧⌘U", also: "attention approval jump") { self.nextHere() },
          Command("bell.and.waves.left.and.right", "Next Waiting in Another Space", "⌥⌘U", also: "attention approval jump elsewhere") { self.nextElsewhere() },
-         Command("rectangle.on.rectangle", "Answer the Next One Here", "⌥⌘⏎", also: "approval question peek small window card") { self.answerNext() },
+         Command("rectangle.on.rectangle", "Answer the Next One Here", "⌥⌘⏎", also: "approval question peek small window card reply") { self.answerNext() },
+         Command("arrow.uturn.backward", "Reopen Ended Session", "⇧⌘T", also: "undo closed last restore back") { self.reopen() },
+         Command("clock.arrow.circlepath", "Reopen Another One…", also: "closed ended sessions list restore", page: back),
          Command("bolt.fill", "Quick Terminal", keys.name(.quick), also: "drop down popup hotkey quake global") { self.quickTerminal() },
          Command("magnifyingglass", "Find in This Terminal…", "⌘F", also: "search text") { self.find() }]
             + (cut.isEmpty ? [] : [Command("play.circle", cut.count == 1 ? "Continue Interrupted Work in “\(cut[0].name)”" : "Continue Interrupted Work in \(cut.count) Sessions", also: "resume restart carry on") { self.carryOn(cut) }])
@@ -54,7 +72,8 @@ extension Controller {
         ("agents_answer", answering, "approvals, questions and passwords in other sessions; off: only you"),
         ("ssh", "Terminfo over SSH", "installs Ghostty's on a machine when you connect; off: plain xterm there"),
         ("notify", "Notifications", "while gmux is not in front"),
-        ("cards", "Answer cards", "what an agent asks, over any app; off: a notification"),
+        ("cards", "Answer cards", "what an agent cannot go on without; off: a notification"),
+        ("replies", "Reply cards", "when Claude or Codex stops with a question in its last words"),
         ("git", "Branch and changed files", "in the title and in splits"),
         ("update", "Update by itself", "at once while the window is closed, otherwise when you say so"),
         ("finished", "Finished work calls for you", "off: only approvals, questions and errors do"),
@@ -110,10 +129,22 @@ extension Controller {
         }
     }
 
+    /// What a click on a path opens.
+    private func editorEntry() -> Entry {
+        let now = Links.editor
+        return Entry(NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil), "Editor for Files", now.map(Links.name) ?? "none", also: "open path click default app settings", .page(.list("Editor for Files") {
+            Links.editors.map { u in
+                let i = NSWorkspace.shared.icon(forFile: u.path)
+                i.size = NSSize(width: 20, height: 20)
+                return Entry(i, Links.name(u), u == now ? "now" : "", .run { Controller.defaults.set(Bundle(url: u)?.bundleIdentifier, forKey: "editor") })
+            }
+        }))
+    }
+
     func settingsPage() -> Page {
         let p = Page("Settings") { [self] in
             let i = NSImage(systemSymbolName: "arrow.up.and.down.text.horizontal", accessibilityDescription: nil)
-            return Entry.filter($0, options() + [Entry(i, "Scrollback", "\(world.layout.lines.formatted()) lines", also: "history length lines buffer settings", .page(historyPage()))] + shortcutEntries())
+            return Entry.filter($0, options() + [Entry(i, "Scrollback", "\(world.layout.lines.formatted()) lines", also: "history length lines buffer settings", .page(historyPage())), editorEntry()] + shortcutEntries())
         }
         p.hint = "⏎ on or off"
         return p
@@ -129,7 +160,7 @@ extension Controller {
 
     func entry(_ s: Session) -> Entry {
         let at = world.layout.space(of: world.layout.tab(with: s.id)?.id)?.name ?? ""
-        return Entry(s.kind.badge(20), s.name, (s.doing == .working ? "working · " : "") + s.detail + " · " + at, also: "go to switch", .run { self.select(session: s.id) })
+        return Entry(s.kind.badge(20), s.name, (s.doing == .working ? "working · " + (s.ago.isEmpty ? "" : s.ago + " · ") : "") + s.detail + " · " + at, also: "go to switch", .run { self.select(session: s.id) })
     }
 
     func others() -> [Command] {
@@ -138,6 +169,10 @@ extension Controller {
         c += [
             Command("sidebar.left", "Show or Hide Sidebar", "⌃⌘S") { NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil) },
             Command("pencil.and.outline", "Name and Colour…", "⌘R", also: "rename title color session split group space tab") { self.nameIt() },
+            Command("textformat.size.larger", "Bigger Text", "⌘+", also: "font size zoom increase") { self.bigger() },
+            Command("textformat.size.smaller", "Smaller Text", "⌘-", also: "font size zoom decrease") { self.smaller() },
+            Command("textformat.size", "Normal Text", "⌘0", also: "font size zoom reset") { self.normalSize() },
+            Command("arrow.clockwise", "Reload Ghostty Settings", "⇧⌘,", also: "config configuration theme font read again") { self.reloadGhostty() },
             Command("arrow.triangle.2.circlepath", "Update Claude in Sessions That Wait", also: "restart version upgrade refresh") { self.freshen() },
             Command("gearshape", "Settings…", "⌘,", also: "options features preferences on off", page: settingsPage()),
             updater.ready.map { Command("arrow.down.circle.fill", "Restart gmux to Update to \($0.version)", also: "upgrade install") { self.updateNow() } } ?? Command("arrow.down.circle", "Check for Updates…", also: "version upgrade") { self.checkForUpdates() },
@@ -147,6 +182,13 @@ extension Controller {
             Command("wand.and.sparkles", "Teach Agents About gmux…", also: "skill mcp automation claude codex") { self.manual.open("agents") },
             Command("text.cursor", "Commands You Can Write", also: "help verbs", page: Page("Commands") { self.help($0) }),
             Command("xmark.circle.fill", "End All Sessions…", "⌥⌘W", also: "quit kill stop close everything") { self.end(self.world.sessions.map(\.id)) },
+            Command("sunrise", SMAppService.mainApp.status == .enabled ? "Do Not Open at Login" : "Open at Login", also: "start autostart startup mac") { self.bar.login() },
+        ]
+        c += Service.isStopped ? [Command("play", "Start Service", also: "background") { Service.start() }] : [
+            Command("arrow.clockwise.circle", "Restart Service…", also: "background") { if self.may(self.world.sessions.map(\.id)) { self.bar.restart() } },
+            Command("stop.circle", "Stop Service…", also: "background end all") { if self.may(self.world.sessions.map(\.id)) { self.bar.stop() } },
+        ]
+        c += [
             Command("power", "Quit gmux Completely…", "⌥⌘Q", also: "exit stop service everything full") { self.quitCompletely() },
             Command("moon", "Quit gmux, Keep Sessions Running", also: "exit background") { self.reallyQuit() },
         ]
@@ -163,6 +205,21 @@ extension Controller {
             Command("rectangle.split.2x1", "Split With…", also: "claude codex cursor antigravity agent session join", page: splitPage(id)),
             Command("pencil", "Rename Session…", page: renameSession(id)),
         ]
+        if [.claude, .codex].contains(s.kind), s.resumes ?? false {
+            c.insert(Command("arrow.triangle.branch", "Fork Conversation to the Right", also: "branch copy duplicate split second try") { self.fork(id) }, at: 3)
+        }
+        c.append(Command(s.marked ?? false ? "bell.slash" : "bell.badge", s.marked ?? false ? "No Longer Waiting" : "Mark as Waiting", id == focused ? "⇧⌘M" : "", also: "unread later remind attention again") {
+            if id == self.focused { self.markSession() } else { Service.change([s.marked ?? false ? "seen" : "mark", String(id)]) }
+        })
+        if !(s.hidden ?? false) {
+            c += [
+                Command("folder", "Show in Finder", also: "open folder reveal directory") { NSWorkspace.shared.open(URL(fileURLWithPath: s.cwd)) },
+                Command("doc.on.doc", "Copy Folder Path", also: "clipboard directory cwd") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(s.cwd, forType: .string)
+                },
+            ]
+        }
         if !s.git.isEmpty { c.append(Command("plus.forwardslash.minus", "Show Changes on \(s.git)", also: "git diff status branch") { self.showChanges(s) }) }
         if t.isSplit {
             c += [
@@ -210,6 +267,7 @@ extension Controller {
         var c = [
             Command("pencil", "Rename Group…", page: rename(g)),
             Command("paintpalette", "Group Colour…", also: "color", page: colours("Colour for “\(g.name)”", g.color, none: true) { Service.edit("set", ["id": g.id, "color": $0]) }),
+            Command(g.collapsed ? "folder" : "folder.fill", g.collapsed ? "Unfold “\(g.name)”" : "Fold “\(g.name)”", also: "collapse open close expand") { Service.edit("set", ["id": g.id, "collapsed": !g.collapsed]) },
             Command("bell.slash", "Mute Group…", also: "silence quiet", page: mutePage(g.id, "Group", g.mute)),
             Command("arrow.up", "Move Group Up", also: "reorder") { self.shift(g, -1) }, Command("arrow.down", "Move Group Down", also: "reorder") { self.shift(g, 1) },
             Command("arrow.right.square", "Send Group to Space…", also: "move", page: spacePage(g, space)),
@@ -232,6 +290,7 @@ extension Controller {
             Command("person.crop.square", "Space Profile…", also: "variables environment account env", page: profile(s)),
             Command("folder.badge.plus", "New Empty Group…", page: .ask("Name of the group", verb: "Create") { Service.edit("add_group", ["space": s.id, "name": $0]) }),
         ]
+        if !s.folder.isEmpty { c.insert(Command("folder.badge.minus", "No Folder for This Space", also: "clear remove default directory none") { set("folder", "") }, at: 5) }
         if i > 0 { c.append(Command("arrow.left", "Move Space Left") { Service.edit("move_space", ["id": s.id, "to": i - 1]) }) }
         if i < world.layout.shown.count - 1 { c.append(Command("arrow.right", "Move Space Right") { Service.edit("move_space", ["id": s.id, "to": i + 1]) }) }
         if world.layout.shown.count > 1 { c.append(Command("trash", "Delete Space, Keep Its Sessions…", also: "remove") { self.delete(s) }) }
