@@ -3,6 +3,10 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.7
+
+- **Cards show their shortcuts again.** Since 0.10.6 they were gone unless the card had the keyboard or lay over the quick terminal. Now they are always there: *⌃⌥A then* T, N, ⌘⏎, esc, a little paler while another window has the keyboard.
+
 ## 0.10.6
 
 - **Shortcuts go to what came last.** If a card comes while you are in the quick terminal, ⌘Y, ⌘⏎, ⌘T, ⌘N, ⌘D and ⌘W are for the card. Before, the quick terminal took them all, and ⌘W ended its session. What you type stays in the terminal.

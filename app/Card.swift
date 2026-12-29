@@ -54,11 +54,8 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// One answer: its digit, what it says, and more about it.
     private final class Row: NSView {
-        /// For the one with a shortcut; none while that would go elsewhere.
-        func key(_ k: String?) {
-            guard wide else { return }
-            cap.set(k ?? "✓")
-        }
+        /// For the one with a shortcut, while that would go elsewhere.
+        func pale(_ on: Bool) { if wide { cap.alphaValue = on ? 0.55 : 1 } }
         private var wide = false
         private let cap = KeyCaps(), label = NSTextField(wrappingLabelWithString: ""), note = NSTextField(wrappingLabelWithString: "")
         var onPress: () -> Void = {}
@@ -130,10 +127,11 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private final class Link: NSView {
         private let cap = KeyCaps()
         let onPress: () -> Void
-        init(_ t: String, _ f: @escaping () -> Void) {
+        init(_ t: String, pale: Bool = false, _ f: @escaping () -> Void) {
             onPress = f
             super.init(frame: .zero)
             cap.set(t, words: true)
+            if pale { cap.alphaValue = 0.55 }
             cap.translatesAutoresizingMaskIntoConstraints = false
             addSubview(cap)
             NSLayoutConstraint.activate([cap.leadingAnchor.constraint(equalTo: leadingAnchor), cap.trailingAnchor.constraint(equalTo: trailingAnchor), cap.topAnchor.constraint(equalTo: topAnchor), cap.bottomAnchor.constraint(equalTo: bottomAnchor)])
@@ -556,15 +554,23 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             return link("esc back") { [weak self] in self?.back() }
         }
         let key = c.keys.name(.card), talk = ask?.talk ?? false
-        // Only what works right now; a click does all of it anywhere.
-        func sign(_ k: String) -> String { !works(k == "⏎" ? "\r" : k.lowercased()) ? "" : holds && !talk && k != "⏎" ? k + " " : "⌘\(k) " }
-        if talk { placeholder(holds || key.isEmpty ? "Your answer, ⏎ sends it" : "Your answer  ·  \(key) to write") } else if !holds, !key.isEmpty { link("\(key) keys") { [weak self] in self?.take() } }
-        link(sign("T") + "terminal") { [weak self] in self?.terminal() }
-        if !more.stringValue.isEmpty { link(sign("N") + "next") { [weak self] in self?.next(skip: true) } }
-        link(sign("⏎") + "go there") { [weak self] in self?.go() }
-        if talk { link(sign("D") + "seen") { [weak self] in self?.seen() } }
-        link(holds ? "esc later" : sign("W") + "later") { [weak self] in self?.putAway() }
-        (rows.arrangedSubviews.first as? Row)?.key(works("y") ? "⌘Y" : nil)
+        // Its keys are always there to be read. Pale ones work once it has the
+        // keyboard, which is what the first link is for; a click works anyway.
+        let near = holds || c.holder is Frame
+        func link(_ k: String, _ t: String, _ f: @escaping () -> Void) {
+            links.addArrangedSubview(Link("\(k) \(t)", pale: !near, f))
+        }
+        func sign(_ k: String) -> String { talk || !holds && near || k == "⏎" ? "⌘\(k)" : k }
+        if talk { placeholder(holds || key.isEmpty ? "Your answer, ⏎ sends it" : "Your answer  ·  \(key) to write") }
+        if !holds, !key.isEmpty, !(talk && near) { links.addArrangedSubview(Link(near ? "\(key) keys" : "\(key) then") { [weak self] in self?.take() }) }
+        link(sign("T"), "terminal") { [weak self] in self?.terminal() }
+        if !more.stringValue.isEmpty { link(sign("N"), "next") { [weak self] in self?.next(skip: true) } }
+        link(sign("⏎"), "go there") { [weak self] in self?.go() }
+        if talk { link(sign("D"), "seen") { [weak self] in self?.seen() } }
+        link(holds || !near ? "esc" : "⌘W", "later") { [weak self] in self?.putAway() }
+        // The field says it as well.
+        if talk, !fits { links.arrangedSubviews.first?.removeFromSuperview() }
+        (rows.arrangedSubviews.first as? Row)?.pale(!works("y"))
     }
 
     /// Read, and nothing to say to it.
@@ -857,6 +863,7 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// The links below as they read now.
     var offers: String { links.isHidden ? "" : links.arrangedSubviews.compactMap { $0.accessibilityLabel() }.joined(separator: "|") }
+    var fits: Bool { links.fittingSize.width <= Card.width - 34 }
     func old() { (came, since) = (0, 0) }
     /// As if it got the keyboard from that window.
     func pretend(from w: NSWindow) { (lost, holds) = ((w, CACurrentMediaTime()), false); windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification)) }

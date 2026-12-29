@@ -64,8 +64,9 @@ you put away with esc does not come back by itself, and a half-written answer st
 Shortcuts are for what came last. If a card comes over the quick terminal or the small
 window, ⌘Y, ⌘⏎, ⌘T, ⌘N, ⌘D and ⌘W are the card's until it has gone, and the card sits
 beside the window. What you type still goes where you were typing. The main window keeps
-its own shortcuts and leaves only ⌘Y to the card. The line at the bottom of the card shows
-what works at that moment. Afterwards the keyboard is back where it was.
+its own shortcuts and leaves only ⌘Y to the card. The line at the bottom of the card always
+shows its keys. Pale ones come after ⌃⌥A, which stands in front of them; the others work at
+once. Afterwards the keyboard is back where it was.
 
 An answer only goes to the words you read. If the agent has gone on since, if something
 unsent stands in its field or a menu is open, nothing is typed and the card says so.

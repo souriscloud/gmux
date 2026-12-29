@@ -48,7 +48,7 @@ extension Help {
                 ("rectangle.on.rectangle", "The answer card", "When Claude or Codex asks and you are not looking at it, the question comes as a card: the command, the change or the plan, and its answers. Click one, or press ⌃⌥A and its number. Esc is for later. If nobody waits, ⌃⌥A says so."),
                 ("text.bubble", "Reply to its last words", "If it just stops with a question, the card shows what it wrote. ⌃⌥A, then ⌘Y for “Yes, go ahead” or your own words and ⏎. ⌘D if there is nothing to say. Finished work does not pop up; ⌥⌘⏎ and the banner for other spaces open it on a card."),
                 ("bell.badge", "Not now, but do not forget", "⇧⌘M marks the session you are in. It calls for you again until you come back to it."),
-                ("keyboard", "Over the quick terminal", "⌘ shortcuts are for the card as long as it is there, and typing stays in the terminal. The card shows which keys work, and afterwards the keyboard is back where it was."),
+                ("keyboard", "Over the quick terminal", "⌘ shortcuts are for the card as long as it is there, and typing stays in the terminal. Elsewhere the card's keys are pale: press ⌃⌥A first. Afterwards the keyboard is back where it was."),
                 ("text.cursor", "Say what instead", "Answers that want words, such as “No” or “Type something else”, open a field. ⏎ sends them."),
                 ("terminal", "When a card is not enough", "What cannot be shown whole, and every other agent, opens its terminal in a small window. T on the card does that too, and ⌥⌘⏎ goes to the next one that waits."),
                 ("menubar.rectangle", "Menu bar", "The icon counts who waits, and its menu leads there, with the window closed as well."),
