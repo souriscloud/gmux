@@ -207,6 +207,21 @@ pub fn size() -> Size {
     Size { cols: or(ws.ws_col, 80), rows: or(ws.ws_row, 24), width: ws.ws_xpixel, height: ws.ws_ypixel }
 }
 
+/// Ghostty makes every terminal 800 x 600 and tells the real size a moment
+/// later. The app says it in advance, so that no program is resized twice.
+fn settle() {
+    let Some((w, h)) = std::env::var("GMUX_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)))) else { return };
+    // The edges and the rest of a cell are not counted.
+    let near = |want: i32, is: u16| (want - is as i32).abs() < 64;
+    for _ in 0..40 {
+        let s = size();
+        if near(w, s.width) && near(h, s.height) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 struct Raw(libc::termios);
 
 impl Raw {
@@ -256,6 +271,7 @@ pub fn attach(session: String) -> io::Result<i32> {
     }
     let mut announce = std::env::var_os("GMUX_ATTACH").is_some();
     let raw = Raw::enter();
+    settle();
     let hello = || serde_json::to_vec(&Request::Attach { session: session.clone(), size: size() });
     write_frame(&mut sock, REQUEST, &hello()?)?;
     // Which program is shown, and whether it is so again after a break.

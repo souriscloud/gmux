@@ -79,7 +79,7 @@ Both exist in memory only.
   but a window that was open still has it. The person is told.
 - **Another version takes over** (`gmux restart`, `hand_over`): windows are asked to
   keep what is typed and confirm that everything before is sent (`PAUSE`, `PAUSED`);
-  a gate stops all readers between two pieces of output; notes and whole histories go
+  a gate stops all readers between two pieces of output, and changes of size; notes and whole histories go
   to the keeper; the service leaves without a word to the programs. Nothing is lost,
   and if something is in the way nothing happens and it says what.
 - **`gmux attach` reconnects** by itself in both cases. If the session has another

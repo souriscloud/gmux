@@ -3,6 +3,10 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.3
+
+- **No more cut-off picture after an update.** Claude could stay drawn too small, with lines cut off on the right and what you typed below its field, when the window got its size just while gmux's service changed.
+
 ## 0.10.2
 
 - **gmux is public**, as a beta and under the AGPL-3.0: https://github.com/souriscloud/gmux. Problems and wishes are welcome there.

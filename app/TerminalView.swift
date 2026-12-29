@@ -26,15 +26,14 @@ final class TerminalView: NSView, NSTextInputClient {
         c.platform = ghostty_platform_u(macos: ghostty_platform_macos_s(nsview: Unmanaged.passUnretained(self).toOpaque()))
         c.userdata = Unmanaged.passUnretained(self).toOpaque()
         c.scale_factor = scale
-        "GMUX_ATTACH".withCString { key in
-            String(session).withCString { value in
-                var env = ghostty_env_var_s(key: key, value: value)
-                withUnsafeMutablePointer(to: &env) {
-                    c.env_vars = $0
-                    c.env_var_count = 1
-                    surface = ghostty_surface_new(Ghostty.shared.app, &c)
-                }
-            }
+        // The size in advance, see `settle` in client.rs.
+        let words = ["GMUX_ATTACH", String(session), "GMUX_SIZE", "\(Int(size.width * scale))x\(Int(size.height * scale))"].map { strdup($0) }
+        defer { words.forEach { free($0) } }
+        var env = [ghostty_env_var_s(key: words[0], value: words[1]), ghostty_env_var_s(key: words[2], value: words[3])]
+        env.withUnsafeMutableBufferPointer {
+            c.env_vars = $0.baseAddress
+            c.env_var_count = $0.count
+            surface = ghostty_surface_new(Ghostty.shared.app, &c)
         }
         resized()
         // Follows the visible part by itself.

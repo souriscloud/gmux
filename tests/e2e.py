@@ -32,6 +32,10 @@ class Window:
             assert left > 0 and select.select([self.fd], [], [], left)[0], f"no {what!r} in {self.seen[-300:]!r}"
             self.seen += os.read(self.fd, 65536)
 
+    def size(self, cols, rows):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("4H", rows, cols, cols * 8, rows * 16))
+        os.kill(self.pid, signal.SIGWINCH)
+
     def close(self, sig=signal.SIGKILL):
         os.kill(self.pid, sig)
         os.waitpid(self.pid, 0)
@@ -81,8 +85,7 @@ def check():
     s = gmux("new", "/bin/sh", "-c", "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done")
     w = Window([BIN, "attach", s], cols=100, rows=30)
     w.until(b"30 100")
-    fcntl.ioctl(w.fd, termios.TIOCSWINSZ, struct.pack("4H", 40, 120, 960, 640))
-    os.kill(w.pid, signal.SIGWINCH)
+    w.size(120, 40)
     w.until(b"40 120")
     w.close()
     gmux("kill", s)

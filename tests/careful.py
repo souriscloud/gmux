@@ -229,7 +229,21 @@ def quiet():
     assert "panic" not in r.stderr, r.stderr
 
 
-ALL = [quiet, crash, killed_at_start, not_there, broken, draft, send, paste, files, hangs]
+def right_size_at_once():
+    """Ghostty makes each terminal 800 x 600 and tells the real size a moment later;
+    the app says it in advance, and the program never hears of the first one."""
+    new("calm", "--size", "120x41", "--", sys.executable, "-c", "import os, signal, time\nsignal.signal(signal.SIGWINCH, lambda *_: print('now', os.get_terminal_size().columns, flush=True))\nprint('up', flush=True)\nwhile True: time.sleep(9)")
+    wait(lambda: "up" in gmux("text", "calm"), "not up")
+    ENV["GMUX_SIZE"] = f"{120 * 8 + 9}x{41 * 16 + 9}"
+    try: w = Window([BIN, "attach", "calm"], cols=97, rows=34)
+    finally: ENV.pop("GMUX_SIZE")
+    time.sleep(0.05); w.size(120, 41)
+    w.until(b"up"); time.sleep(0.6)
+    assert "now 97" not in gmux("text", "calm"), "asked for the small size first"
+    w.close()
+
+
+ALL = [right_size_at_once, quiet, crash, killed_at_start, not_there, broken, draft, send, paste, files, hangs]
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:

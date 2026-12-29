@@ -1228,6 +1228,9 @@ fn adopt(link: &keep::Link, id: u32) -> Result<(), String> {
     *flags.status.guard() = serde_json::from_value(h.status.take()).unwrap_or_default();
     flags.agent.store(!agent(&h.front).is_empty(), Relaxed);
     let vt = terminal(h.size, pty.as_raw_fd(), &flags, &before);
+    // Up to 0.10.2 a program could have heard of another size than its picture has,
+    // and then would not hear of the right one: it has that already.
+    set_size(pty.as_raw_fd(), h.size);
     let (title, since, front, next) = (std::mem::take(&mut h.title), h.since, std::mem::take(&mut h.front), h.next.take());
     let s = session(id, h, pty, told.pid, flags, vt, !planned);
     {
@@ -1845,13 +1848,19 @@ fn enter(s: Arc<Session>, place: &Place, adopted: bool) -> Result<(), String> {
 
 fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
     let out = Window::new(conn.try_clone()?)?;
+    let late;
     let me = {
         let mut screen = s.screen.guard();
         if let Some(old) = screen.client.take() {
             old.send(TAKEN, &[]);
         }
-        // First to the new size, so the replay is laid out for this window.
-        s.resize(&mut screen, size);
+        // First to the new size, so the replay is laid out for this window. Not
+        // while everything is handed over: the window soon comes to the next service.
+        let open = GATE.try_read();
+        late = open.is_err();
+        if !late {
+            s.resize(&mut screen, size);
+        }
         let mut who = s.pid.load(Relaxed).to_le_bytes().to_vec();
         who.push(s.patched.into());
         out.send(PROGRAM, &who);
@@ -1861,6 +1870,11 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
         screen.turn += 1;
         screen.turn
     };
+    if late {
+        // Still here after all, if nothing came of it.
+        let _gate = gate();
+        s.resize(&mut s.screen.guard(), size);
+    }
     announce();
     // All of its history was read just now.
     pack(s.id);
@@ -1899,6 +1913,9 @@ fn attach(s: Arc<Session>, conn: UnixStream, size: Size) -> io::Result<()> {
             PAUSED => s.flags.paused.store(true, Relaxed),
             RESIZE => {
                 if let Ok(size) = serde_json::from_slice(&body) {
+                    // Its picture may have been handed over already; then the
+                    // window tells the next service, which tells the program.
+                    let _gate = gate();
                     s.resize(&mut s.screen.guard(), size);
                 }
             }
@@ -2132,6 +2149,7 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
             // Its pixels stay as they were, or pictures would come out wrong.
             let old = *s.size.guard();
             let (w, h) = cell(old);
+            let _gate = gate();
             let new = Size { width: (w as u16).saturating_mul(size.cols), height: (h as u16).saturating_mul(size.rows), ..size };
             s.resize(&mut s.screen.guard(), new);
             announce();

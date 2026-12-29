@@ -33,6 +33,12 @@ def back(old):
 ASKS = r"printf '\033[?2004h\033]7501;state=blocked:kind=permission:msg=QXBwbHk/\007'; read x; echo got $x; sleep 99"
 
 
+def drain(w):
+    try:
+        while os.read(w.fd, 65536): pass
+    except OSError: pass
+
+
 def crash():
     new("tick", "-c", TICK); new("asks", "-c", ASKS); new("seven", "-c", "read x; exit 7"); new("short", "-c", "sleep 1.2; exit 0"); new("sh", "-i")
     gmux("send", "sh", "A=kept; cd /usr/bin")
@@ -116,6 +122,44 @@ def update():
     wait(lambda: "below" in gmux("text", "full") and "2999\n3000" in gmux("text", "full"), "what was under the full screen is gone")
     w.close()
     print(f"ok  another service takes over in {max(times):.2f} s, not a line lost of {n}, nor what was typed")
+
+
+# Fills the screen, again whenever it hears that its size changed.
+FULL = r"""
+import os, signal, sys
+def draw():
+    c, r = os.get_terminal_size()
+    sys.stdout.write("\033[H\033[2J" + "".join(f"\033[{y + 1};1H" + (f"{y:03}" + "=" * 500)[:c - 1] + "|" for y in range(r))); sys.stdout.flush()
+signal.signal(signal.SIGWINCH, lambda *_: None)
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGWINCH])
+sys.stdout.write("\033[?1049h"); draw()
+while True: signal.sigwait([signal.SIGWINCH]); draw()
+"""
+
+
+def resized():
+    """The window gets another size just while the service changes: its picture
+    was handed over small, its program drew for the big one, once and too early."""
+    # What takes a while to hand over.
+    for i in range(4): new(f"long{i}", "-c", "seq -f 'a line that is there to be long %.0f' 1 50000; sleep 99")
+    gmux("new", "-n", "full", "--size", "120x41", "--", sys.executable, "-c", FULL)
+    wait(lambda: all("long 50000" in gmux("text", f"long{i}") for i in range(4)), "no history")
+    def whole():
+        l = gmux("screen", "full").splitlines()
+        return len(l) == 41 and all(x.startswith(f"{y:03}=") and len(x) == 120 and x.endswith("|") for y, x in enumerate(l))
+    wait(whole, "never drawn")
+    for i in range(24):
+        w = Window([BIN, "attach", "full"], cols=97, rows=34)
+        threading.Thread(target=drain, args=(w,), daemon=True).start()
+        time.sleep(0.15)
+        r = subprocess.Popen([BIN, "restart"], env=ENV, stdout=subprocess.DEVNULL)
+        time.sleep(0.004 * i); w.size(120, 41)
+        assert r.wait(30) == 0
+        wait(whole, lambda: f"cut, {4 * i} ms after the start:\n" + gmux("screen", "full"), 4)
+        w.close()
+    # Each takeover starts a spare service, which waits this long for its turn.
+    time.sleep(0.7)
+    print("ok  a window resized while another service takes over is not cut")
 
 
 def just_quiet():
@@ -265,7 +309,7 @@ def history():
     print(f"ok  keeps as many lines as set; {b / 1e6:.0f} MB with {n} of them, packed")
 
 
-ALL = [crash, again_and_again, update, just_quiet, without_keeper, hangs, both, stop, shutdown, deaf, folder, empty, history]
+ALL = [crash, again_and_again, update, resized, just_quiet, without_keeper, hangs, both, stop, shutdown, deaf, folder, empty, history]
 
 if __name__ == "__main__":
     names = sys.argv[1:]
