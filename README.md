@@ -54,8 +54,10 @@ are done" is something you can ask of the one you talk to. What waits for an app
 still waits for *you*.
 
 **Light.** Terminals are drawn by [Ghostty](https://ghostty.org)'s engine, unmodified. No
-Electron. On an M-series Mac: about 11 ms from key to picture, 0 % CPU when idle, about
-20 MB for the service with 15 full sessions.
+Electron. On an M-series Mac: about 11 ms from key to picture, and about 20 MB for the
+service with 15 full sessions, which uses no CPU when idle. `gmux stats` shows what it costs
+you, day by day. [Next to other terminals](docs/BENCHMARKS.md), measured, including where
+others are faster.
 
 The pictures show made-up sessions. All shortcuts and details: [docs/GUIDE.md](docs/GUIDE.md),
 or *Help* in the app.
@@ -63,7 +65,9 @@ or *Help* in the app.
 ## Good to know
 
 - **No account, no telemetry.** gmux itself only asks GitHub for new releases, and that
-  can be switched off. What your agents send is between you and them.
+  can be switched off. What your agents send is between you and them. What `gmux stats`
+  shows is kept in `~/.gmux`, as numbers without names, folders or text, and is never sent;
+  that can be switched off too.
 - **Your agents' settings stay as they are.** What gmux needs is passed when a session
   starts. A skill for agents is installed only if you click for it.
 - **Idle Claude sessions move to a new Claude version by themselves**, in the same

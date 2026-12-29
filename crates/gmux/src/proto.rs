@@ -101,6 +101,10 @@ pub enum Request {
     /// Names a session; empty goes back to its folder's name.
     Rename { session: String, name: String },
     Version,
+    /// What gmux costs and what happened to it, see `health.rs`.
+    Stats,
+    /// The app's window did not react for so long, in milliseconds.
+    Stalled { ms: u32 },
     /// Lines with this text, in any session.
     Find { text: String },
     /// The person has read what went wrong.

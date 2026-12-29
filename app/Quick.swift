@@ -86,6 +86,7 @@ final class Quick: Frame {
         shown()
         if new { drop() }
         c.quickChanged()
+        if new { c.card.changed(moved: true) }
     }
 
     private var tint: NSColor { space.flatMap { Tint.color($0.color) } ?? Help.lilac }
@@ -133,7 +134,7 @@ final class Quick: Frame {
     private func draw() {
         let all = sessions.compactMap(c.session)
         let key = all.map { "\($0.id)\($0.name)" }.joined(separator: "|") + "/\(session ?? 0)"
-        hint.set("\(c.keys.name(.quick)) away  ⌘⏎ keep as a tab  ⌘W end", words: true)
+        covered(c.isCovered(self))
         guard key != drawn else { return }
         drawn = key
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -180,9 +181,17 @@ final class Quick: Frame {
     override func focus(_ on: Bool) {
         super.focus(on)
         c.quickChanged()
-        // Not for a dialog about it, nor for the card over it.
-        if !on, isVisible, Controller.test == nil { DispatchQueue.main.async { [self] in if !isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil, !c.card.isKey { leave() } } }
+        if !on { settle() }
     }
+
+    /// Goes when the person has gone elsewhere: not for a dialog about it, nor
+    /// for a card or the small window over it, which give the keyboard back.
+    func settle() {
+        guard isVisible, Controller.test == nil else { return }
+        DispatchQueue.main.async { [self] in if isVisible, !isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil, !c.card.isKey, !c.peek.isKeyWindow { leave() } }
+    }
+
+    override func covered(_ on: Bool) { hint.set("\(c.keys.name(.quick)) away" + (on ? "" : "  ⌘⏎ keep as a tab  ⌘W end"), words: true) }
 }
 
 /// Shortcuts that work in every app. macOS gives them out without asking for

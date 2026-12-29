@@ -54,6 +54,12 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// One answer: its digit, what it says, and more about it.
     private final class Row: NSView {
+        /// For the one with a shortcut; none while that would go elsewhere.
+        func key(_ k: String?) {
+            guard wide else { return }
+            cap.set(k ?? "✓")
+        }
+        private var wide = false
         private let cap = KeyCaps(), label = NSTextField(wrappingLabelWithString: ""), note = NSTextField(wrappingLabelWithString: "")
         var onPress: () -> Void = {}
         var tint = Help.lilac
@@ -69,6 +75,7 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             layer?.cornerCurve = .continuous
             layer?.borderWidth = 1
             cap.set(key ?? String(n))
+            wide = key != nil
             label.stringValue = c.label
             label.font = Help.rounded(13.5, .semibold)
             label.textColor = .white
@@ -162,8 +169,14 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     /// The same for last words, until it works again.
     private var left: [Int: String] = [:]
     private var turn = 0
+    /// When it appeared, over whatever; `since` is about what it shows.
+    private var came = 0.0, took: UInt16?
+    /// It has the keyboard, and who had it before.
+    private(set) var holds = false
+    private weak var before: NSWindow?
+    private var lost: (window: NSWindow, at: Double)?
     var isVisible: Bool { panel.isVisible }
-    var isKey: Bool { panel.isKeyWindow }
+    var isKey: Bool { holds }
     var number: Int { panel.windowNumber }
     var words: [String] { ask.map { [name.stringValue, $0.words, $0.what, $0.question] + $0.choices.map(\.label) } ?? [] }
 
@@ -182,6 +195,10 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.delegate = self
         panel.onKey = { [weak self] in self?.key($0) ?? false }
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: nil) { [weak self] n in
+            guard let self, let w = n.object as? NSWindow, w !== self.panel else { return }
+            self.lost = (w, CACurrentMediaTime())
+        }
 
         name.font = Help.rounded(16, .bold)
         name.textColor = .white
@@ -321,7 +338,7 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     /// The system-wide shortcut: the keyboard to it, or away again.
     func call() {
         // What was there to be read may be answered at once.
-        if panel.isVisible { return panel.isKeyWindow ? putAway() : take() }
+        if panel.isVisible { return holds ? putAway() : take() }
         if let s = c.asking() ?? c.calling().first { return c.answer(s.id) }
         nobody()
     }
@@ -361,16 +378,20 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// They went where it can be read anyway.
     func arrived(_ ids: [Int]) {
-        if panel.isVisible, let session, ids.contains(session), !dirty, !panel.isKeyWindow { next() }
+        if panel.isVisible, let session, ids.contains(session), !dirty, !holds { next() }
     }
 
-    func close() {
+    /// The keyboard goes back to where it was, unless it goes on elsewhere.
+    func close(back: Bool = true) {
         turn += 1
         timer?.invalidate()
         timer = nil
+        let to = back && holds ? before : nil
         panel.orderOut(nil)
-        (session, ask, choice) = (nil, nil, nil)
+        (session, ask, choice, holds, before) = (nil, nil, nil, false, nil)
         field.stringValue = ""
+        c.covered()
+        if let to { c.give(keyboard: to) }
     }
 
     /// Something changed: another question, or it was answered in its terminal.
@@ -392,13 +413,13 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         fetch(id, tries: 1) { [weak self] a in
             guard let self, self.session == id, !self.sent, let a, a.id != self.ask?.id else { return }
             if self.dirty { return self.tell("It asks something else by now. esc shows it") }
-            self.show(id, a, keys: self.panel.isKeyWindow)
+            self.show(id, a, keys: self.holds)
         }
     }
 
     /// The one after this, of those that wait.
     private func next(skip: Bool = false) {
-        let keys = panel.isKeyWindow
+        let keys = holds
         if skip { leave() }
         field.stringValue = ""
         let list = c.calling().filter { $0.id != session }
@@ -470,11 +491,13 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         rows.alphaValue = 0.55
         NSAnimationContext.runAnimationGroup { $0.duration = Card.guardTime; self.rows.animator().alphaValue = 1 }
         if new {
+            came = CACurrentMediaTime()
             if Controller.test == nil {
                 keys ? panel.makeKeyAndOrderFront(nil) : panel.orderFrontRegardless()
                 if !keys, !c.inFront, c.world.layout.on("notify") { NSSound(named: "Glass")?.play() }
             } else { panel.orderBack(nil) }
             Glass.pop(panel.contentView)
+            c.covered()
             timer?.invalidate()
             timer = nil
         } else if keys { take() }
@@ -532,13 +555,16 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             link("⏎ send") { [weak self] in self?.write() }
             return link("esc back") { [weak self] in self?.back() }
         }
-        let key = c.keys.name(.card), talk = ask?.talk ?? false, cmd = talk ? "⌘" : ""
-        if talk { placeholder(panel.isKeyWindow || key.isEmpty ? "Your answer, ⏎ sends it" : "Your answer  ·  \(key) to write") } else if !panel.isKeyWindow, !key.isEmpty { link("\(key) keys") { [weak self] in self?.take() } }
-        link("\(cmd)T terminal") { [weak self] in self?.terminal() }
-        if !more.stringValue.isEmpty { link("\(cmd)N next") { [weak self] in self?.next(skip: true) } }
-        link("⌘⏎ go there") { [weak self] in self?.go() }
-        if talk { link("⌘D seen") { [weak self] in self?.seen() } }
-        link("esc later") { [weak self] in self?.putAway() }
+        let key = c.keys.name(.card), talk = ask?.talk ?? false
+        // Only what works right now; a click does all of it anywhere.
+        func sign(_ k: String) -> String { !works(k == "⏎" ? "\r" : k.lowercased()) ? "" : holds && !talk && k != "⏎" ? k + " " : "⌘\(k) " }
+        if talk { placeholder(holds || key.isEmpty ? "Your answer, ⏎ sends it" : "Your answer  ·  \(key) to write") } else if !holds, !key.isEmpty { link("\(key) keys") { [weak self] in self?.take() } }
+        link(sign("T") + "terminal") { [weak self] in self?.terminal() }
+        if !more.stringValue.isEmpty { link(sign("N") + "next") { [weak self] in self?.next(skip: true) } }
+        link(sign("⏎") + "go there") { [weak self] in self?.go() }
+        if talk { link(sign("D") + "seen") { [weak self] in self?.seen() } }
+        link(holds ? "esc later" : sign("W") + "later") { [weak self] in self?.putAway() }
+        (rows.arrangedSubviews.first as? Row)?.key(works("y") ? "⌘Y" : nil)
     }
 
     /// Read, and nothing to say to it.
@@ -627,11 +653,15 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let area = (new ? NSScreen.main : panel.screen)?.visibleFrame ?? .zero
         var top = new ? area.maxY - 12 : panel.frame.maxY, x = new ? area.midX - Card.width / 2 : panel.frame.minX
         // Over gmux itself in its corner: what is written there is at the bottom.
-        if new, c.inFront, let w = c.window {
+        if new, let f = c.holder as? Frame {
+            // Next to a pop-up, as something is being written there.
+            let p = f.frame, side = [p.maxX + 10, p.minX - 10 - Card.width].first { $0 >= area.minX && $0 + Card.width <= area.maxX }
+            if p.minY - 10 - h >= area.minY { (x, top) = (min(max(p.midX - Card.width / 2, area.minX + 8), area.maxX - Card.width - 8), p.minY - 10) } else if let side { (x, top) = (side, min(p.maxY, area.maxY - 12)) } else { (x, top) = (area.maxX - Card.width - 8, area.minY + 8 + h) }
+        } else if new, c.inFront, let w = c.window {
             x = max(min(w.frame.maxX - Card.width - 16, area.maxX - Card.width - 8), area.minX + 8)
             top = min(w.frame.maxY - 62, area.maxY - 12)
         }
-        panel.setFrame(NSRect(x: x, y: top - h, width: Card.width, height: h), display: true)
+        panel.setFrame(NSRect(x: x, y: max(top - h, min(area.minY + 8, area.maxY - h)), width: Card.width, height: h), display: true)
     }
 
     // MARK: answering
@@ -687,12 +717,12 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
                 guard let self, self.session == id, self.sent else { return }
                 self.fetch(id, tries: 1) { b in
                     guard self.session == id else { return }
-                    if let b, b.id != a.id { return self.show(id, b, keys: self.panel.isKeyWindow) }
+                    if let b, b.id != a.id { return self.show(id, b, keys: self.holds) }
                     if b == nil { return self.next() }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                         guard let self, self.session == id, self.sent else { return }
                         self.sent = false
-                        self.fetch(id, tries: 1) { b in if let b { self.show(id, b, keys: self.panel.isKeyWindow) } else { self.next() } }
+                        self.fetch(id, tries: 1) { b in if let b { self.show(id, b, keys: self.holds) } else { self.next() } }
                     }
                 }
             }
@@ -713,17 +743,49 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         }
     }
 
+    private func command(_ k: String) {
+        switch k {
+        case "\r": go()
+        case "w", ".": putAway()
+        case "t": terminal()
+        case "n": next(skip: true)
+        case "y": agree()
+        case "d": seen()
+        default: break
+        }
+    }
+
+    /// Whether this shortcut is for the card now. With the keyboard all are.
+    /// Without it: over another pop-up too, as the one that came last. The main
+    /// window keeps its own, and gives up only what means nothing there.
+    private func works(_ k: String) -> Bool {
+        guard k != "y" || ask?.kind == "asks" && Card.yes(ask?.what ?? "") else { return false }
+        guard k != "d" || ask?.talk ?? false else { return false }
+        return holds || c.holder is Frame || (k == "y" && c.holder === c.window)
+    }
+
+    /// A key on its way to another window of gmux. Only shortcuts: what is
+    /// typed stays where it is typed.
+    func takes(_ e: NSEvent) -> Bool {
+        // ⌘W held down must not go on to end what is below.
+        if e.isARepeat { return e.keyCode == took }
+        took = nil
+        let k = e.charactersIgnoringModifiers?.lowercased() ?? ""
+        guard panel.isVisible, !holds, e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+              ["\r", "w", ".", "t", "n", "y", "d"].contains(k), works(k) else { return false }
+        // It was on its way before anyone could see the card.
+        guard CACurrentMediaTime() - came > Card.guardTime else { return false }
+        took = e.keyCode
+        command(k)
+        return true
+    }
+
     private func key(_ e: NSEvent) -> Bool {
         let k = e.charactersIgnoringModifiers?.lowercased() ?? ""
         if e.modifierFlags.contains(.command) {
             switch k {
-            case "\r": go()
-            case "w", ".": putAway()
-            case "t": terminal()
-            case "n": next(skip: true)
-            case "y": agree()
-            case "d": seen()
-            default: break
+            case "\r": e.modifierFlags.contains(.option) ? next(skip: true) : go()
+            default: if e.modifierFlags.isDisjoint(with: [.option, .control]) { command(k) }
             }
             return true
         }
@@ -749,13 +811,13 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     private func terminal() {
         guard let id = session else { return }
-        close()
+        close(back: false)
         c.look(into: id)
     }
 
     private func go() {
         guard let id = session else { return }
-        close()
+        close(back: false)
         c.present(id)
     }
 
@@ -769,13 +831,35 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     func windowDidBecomeKey(_: Notification) {
+        if !holds { before = lost.flatMap { CACurrentMediaTime() - $0.at < 0.5 ? $0.window : nil } }
+        lost = nil
+        holds = true
         tell()
+        c.covered()
         if ask?.talk ?? false, field.currentEditor() == nil { panel.makeFirstResponder(field) }
     }
-    func windowDidResignKey(_: Notification) { if panel.isVisible, !sent { tell() } }
+    func windowDidResignKey(_: Notification) {
+        guard panel.isVisible else { return }
+        holds = false
+        if !sent { tell() }
+        c.covered()
+        c.quick.settle()
+    }
+
+    /// Another window has the keyboard now, or came where the card is.
+    func changed(moved: Bool = false) {
+        guard panel.isVisible else { return }
+        if moved { place(true) }
+        if !sent, choice == nil, hint.isHidden { tell() }
+    }
 
     // MARK: for the self-test
 
+    /// The links below as they read now.
+    var offers: String { links.isHidden ? "" : links.arrangedSubviews.compactMap { $0.accessibilityLabel() }.joined(separator: "|") }
+    func old() { (came, since) = (0, 0) }
+    /// As if it got the keyboard from that window.
+    func pretend(from w: NSWindow) { (lost, holds) = ((w, CACurrentMediaTime()), false); windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification)) }
     var writing: Bool { choice != nil && !pit.isHidden }
     var answered: Bool { sent }
     var place: NSRect { panel.frame }

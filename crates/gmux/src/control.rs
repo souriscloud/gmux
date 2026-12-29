@@ -56,6 +56,8 @@ WORK
                                    text; prints the state. Exit code 2: time is up
   gmux resize <session> 200x50     only while no window shows it
   gmux rename <session> <name>
+  gmux stats [--json]              what gmux itself costs in memory and processor time, now
+                                   and by day, and what happened to it
   gmux mark <session>              calls for the person again until they were there
   gmux ended                       sessions that ended lately, as JSON: key, name, cwd, agent
   gmux reopen [key]                brings one back, an agent in its conversation; without a

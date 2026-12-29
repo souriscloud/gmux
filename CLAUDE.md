@@ -47,7 +47,10 @@ tests/install.sh gmux.app       # the disk image: installs, updates, ejects itse
 tests/control.py [gmux.app]     # everything by program; approvals stay with the person
 tests/walk.sh gmux.app          # the app walks through its features by itself
 tests/reply.py [names]           # answers to last words, reopen, fork, tasks, with made-up agents
-tests/cards.py gmux.app [-v]     # cards that come by themselves, links, text size
+tests/cards.py gmux.app [-v]     # cards that come by themselves, their keys, links, text size
+tests/health.py [gmux.app]       # the record of what gmux costs
+tests/focus.py gmux.app          # real key presses over everything, on a Mac nobody uses
+tests/bench.py folder            # next to other terminals; opens windows, so on a Mac nobody uses
 ```
 
 - `tests/e2e.py` and the soak tests use `target/release/gmux`: build it first.
@@ -91,6 +94,7 @@ another service to take over.
 | `app/Sidebar.swift`, `Header.swift`, `State.swift` | list, title bar, signs |
 | `app/Palette.swift`, `Commands.swift`, `Typed.swift` | ⌘K: panel, commands, written commands |
 | `…/ask.rs` | what Claude or Codex asks, read from its screen and Claude's hook; samples in `crates/gmux/tests/asks` |
+| `…/health.rs`, `app/Standstill.swift` | what gmux itself costs, day by day, and what happened to it |
 | `…/said.rs` | what Claude or Codex wrote last, and whether it asks |
 | `app/Links.swift` | what a click on a path or link opens; never a program |
 | `app/Private.swift` | private tabs: what is hidden, the veil, Touch ID |

@@ -98,6 +98,23 @@ picture is given out once, so one that brings the service down does so once.
 The first note travels with the request to start the program, so there is no moment
 in which the keeper holds a program without knowing whose it is.
 
+## What it costs (`health.rs`)
+
+The thread that wakes once a minute anyway writes a line every five minutes: footprint,
+processor time and wakeups of service, keeper, app and connectors, bytes of output, and
+standstills. The app is known by its connection to the list. Time the Mac slept does not
+count. `Standstill.swift` measures each turn of the main thread, without a timer, and
+tells the service of those over 250 ms. The log has fixed words and numbers only; a
+trouble is written as the line of source it came from, as its text can have a name in it.
+
+## Who has the keyboard
+
+`Card.takes` sees each key before the window it goes to. Over another pop-up (`Frame`) a
+card takes its ⌘ shortcuts, over the main window only ⌘Y, and never what is typed. For
+0.6 s after a card came a key still means what was there before, and the repeats of a key
+it took are dropped, or a held ⌘W would go on to end a session. `Card.before` is the window
+that gets the keyboard back.
+
 ## By program (`control.rs`, `Control.swift`)
 
 `gmux` in a session's PATH, last, so it hides nothing. Sessions and their order go

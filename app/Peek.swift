@@ -78,6 +78,10 @@ class Frame: NSPanel, NSWindowDelegate {
     }
 
     func command(_: String, _: NSEvent) {}
+    /// A card takes the shortcuts, so they are not offered here.
+    func covered(_: Bool) {}
+    /// Beyond ⌘ and what digits need on some keyboards.
+    var onMore: (NSEvent) -> Void = { _ in }
 
     /// The menu's shortcuts are about the main window: ⌘W there ends a session.
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
@@ -85,7 +89,10 @@ class Frame: NSPanel, NSWindowDelegate {
         switch e.charactersIgnoringModifiers {
         case "c": NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
         case "v": NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
-        case let k: command(k ?? "", e)
+        case let k:
+            // ⌥⌘⏎ is not ⌘⏎, and ⇧⌘W not ⌘W.
+            let more = e.modifierFlags.intersection([.option, .control, .shift])
+            if more.isEmpty || (more == .shift && Int(k ?? "") != nil) { command(k ?? "", e) } else { onMore(e) }
         }
         return true
     }
@@ -111,7 +118,7 @@ final class Peek: Frame {
         what.textColor = .white
         what.lineBreakMode = .byTruncatingTail
         what.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        hint.set("⌘⏎ go there ⌘W close", words: true)
+        covered(false)
         hold(in: glass, top: 40)
         for v in [state, what, hint] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -140,6 +147,17 @@ final class Peek: Frame {
     }
 
     override func lost() { close() }
+    override func covered(_ on: Bool) { hint.isHidden = on; hint.set("⌘⏎ go there ⌘W close", words: true) }
+    var onClosed: () -> Void = {}
+    override func windowWillClose(_ n: Notification) {
+        super.windowWillClose(n)
+        onClosed()
+    }
+    override func focus(_ on: Bool) {
+        super.focus(on)
+        onFocus()
+    }
+    var onFocus: () -> Void = {}
 
     /// Once the question is answered there is nothing more to see here.
     func update(_ s: Session?, _ look: StateView.Look) {

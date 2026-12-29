@@ -65,12 +65,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Holding a key repeats it, as in every terminal, instead of offering accents.
         UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         // ⌃1 to ⌃9 by place: on many keyboards digits need shift, and menus do not find them.
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] in self?.digit($0) ?? false ? nil : $0 }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self.map { $0.card.takes(e) || $0.digit(e) } ?? false ? nil : e }
         setUpPrivate()
         stage.elsewhere = { [weak self] in self?.outside ?? [] }
         keys.onPress = { [weak self] in $0 == .card ? self?.card.call() : self?.quick.toggle() }
         keys.start()
+        Standstill.watch()
         quick.onKey = { [weak self] in self?.guardTyping() }
+        for f in [quick, peek] as [Frame] { f.onMore = { [weak self] in if $0.modifierFlags.contains(.option), $0.charactersIgnoringModifiers == "\r" { self?.answerNext() } } }
+        peek.onClosed = { [weak self] in if let self, self.quick.isVisible { self.give(keyboard: self.quick) } }
+        peek.onFocus = { [weak self] in
+            self?.covered()
+            self?.quick.settle()
+        }
         notifier.first = { [weak self] s, away, other in
             guard let self else { return }
             let told = { if away, self.world.layout.on("notify") { other() } }
@@ -543,6 +550,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     /// A question first, then whoever is finished: what it said can be answered too.
     @objc func answerNext() {
+        // There already, it only lacks the keyboard.
+        if card.isVisible, !card.isKey { return card.call() }
         if let s = blocked().first ?? calling().first ?? wanting(world.sessions).first(where: { $0.talks && !inView($0.id) && !outside.contains($0.id) }) { answer(s.id) } else { card.nobody() }
     }
     /// The banner: on a card if it has something to say, or else there.
@@ -562,7 +571,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Those that cannot go on without an answer and are not in view.
     func blocked() -> [Session] { wanting(world.sessions).filter { $0.doing.blocked && !isSeen($0.id) && !outside.contains($0.id) } }
     /// Its window came, went, or lost the keyboard.
+    /// The window of ours that has the keyboard.
+    var holder: NSWindow? { posedHolder ?? NSApp.keyWindow }
+    var posedHolder: NSWindow?
+    func isCovered(_ f: Frame) -> Bool { card.isVisible && !card.isKey && holder === f }
+    /// The card came, went, or another window has the keyboard: shortcuts mean something else.
+    func covered() {
+        quick.covered(isCovered(quick))
+        peek.covered(isCovered(peek))
+        card.changed()
+    }
+    private(set) var given: NSWindow?
+    func give(keyboard w: NSWindow) {
+        given = w
+        // Another app has it by now: that is where the person is.
+        guard Controller.test == nil, w.isVisible, w is Frame || NSApp.isActive else { return }
+        w.makeKeyAndOrderFront(nil)
+    }
+
     func quickChanged() {
+        covered()
         guardTyping()
         mend()
         refresh()
@@ -652,6 +680,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func showChanges(_ s: Session) {
         let place = String(decoding: (try? JSONSerialization.data(withJSONObject: ["split": s.id])) ?? Data(), as: UTF8.self)
         Service.change(["new", "-n", "changes", "-C", s.cwd, "--place", place, "--", "/bin/bash", (Bundle.main.resourcePath ?? "") + "/shell/changes.sh"]) { id in
+            self.wanted = id
+            self.update(self.world)
+        }
+    }
+
+    func showCosts() {
+        Service.change(["new", "-n", "costs", "-C", NSHomeDirectory(), "--", "/bin/sh", "-c", "\"$0\" stats | less -S", Service.tool.path]) { id in
             self.wanted = id
             self.update(self.world)
         }
@@ -782,7 +817,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if on || !(peek.isKeyWindow || quick.isKeyWindow) { ghostty_app_set_focus(Ghostty.shared.app, on) }
         stage.visible.forEach { $0.term.windowFocus(on) }
         guardTyping()
+        covered()
         if on {
+            quick.settle()
             seen()
             refresh()
             if let p = peek.session, tab?.sessions.contains(p) ?? false { peek.close() }

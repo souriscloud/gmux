@@ -513,6 +513,27 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         check("another space, by the banner", "far asks", { Service.run(["option", "replies", "on"]); reset(); self.card.close(); Service.run(["option", "replies", "off"]); says("far", "The export is finished over here. Shall I send it?"); soon(1.8) { self.answerElsewhere() } }, card)
         check("gone when they go there", "none", { Service.run(["option", "replies", "on"]); self.select(session: n("far")) }, card)
         check("no private one", "none", stay: 2.5, { self.select(session: n("notes")); reset(); Service.edit("set", ["id": self.world.layout.tab(with: n("two"))!.id, "private": true]); soon(0.5) { says("two", "A secret thing is ready here. Shall I tell it?") } }, card)
+        // Over the quick terminal: the shortcuts are for what came last, and typing is not.
+        func press(_ s: String, _ m: NSEvent.ModifierFlags = .command, again: Bool = false) -> Bool {
+            guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: self.quick.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: again, keyCode: 99) else { return false }
+            if self.card.takes(e) { return true }
+            if self.posedHolder === self.quick { _ = self.quick.performKeyEquivalent(with: e) }
+            return false
+        }
+        var pressed: [Bool] = []
+        func fresh(_ s: String, _ t: String, _ then: @escaping () -> Void) { self.card.close(); reset(); says(s, t); func when(_ k: Int) { if self.card.isVisible { self.card.old(); then() } else if k > 0 { soon(0.2) { when(k - 1) } } }; soon(0.5) { when(20) } }
+        check("quick terminal open", "true", { Service.edit("set", ["id": self.world.layout.tab(with: n("two"))!.id, "private": false]); self.select(session: n("notes")); self.quick.toggle() }, { [self] in String(quick.isVisible && quick.session != nil) })
+        check("a card beside it, not over it", "one asks false", { self.posedHolder = self.quick; fresh("one", "This part is ready as well. Shall I push it now?") {} }, { [self] in "\(card()) \(self.card.place.intersects(quick.frame))" })
+        check("it says which keys are its own", "true true", {}, { [self] in "\(self.card.offers.contains("⌘T terminal")) \(self.card.offers.contains("⌘⏎ go there"))" })
+        check("typing is not for the card", "false false false", { pressed = [press("y", []), press("1", []), press("c")] }, { pressed.map(String.init).joined(separator: " ") })
+        check("⌘Y is, and it is sent", "true Yes, go ahead", { try? FileManager.default.removeItem(atPath: home + "/log." + id("one")); pressed = [press("y")] }, { "\(pressed[0]) \(log("one"))" })
+        check("⌘W puts the card away, held down too, and ends nothing", "true true none true", { let q = self.quick.session; fresh("one", "Another part is ready by now. Shall I push that?") { pressed = [press("w"), press("w", again: true)]; soon(1) { pressed.append(self.quick.session == q && q != nil) } } }, { pressed.count > 2 ? "\(pressed[0]) \(pressed[1]) \(card()) \(pressed[2])" : "-" })
+        check("a key that was on its way goes where it was meant to", "false one asks", { self.card.close(); reset(); says("one", "One more part is ready by now. Shall I push it?"); func when(_ k: Int) { if self.card.isVisible { pressed = [press("d")] } else if k > 0 { soon(0.02) { when(k - 1) } } }; soon(0.5) { when(200) } }, { [self] in self.card.isVisible ? "\(pressed[0]) \(card())" : "-" })
+        check("the keyboard goes back to where it was", "true", { self.card.pretend(from: self.quick); self.card.putAway() }, { [self] in String(given === quick) })
+        check("⌥⌘⏎ does not keep it as a tab", "true", stay: 1, { _ = press("\r", [.command, .option]) }, { [self] in String(quick.isVisible && quick.session != nil) })
+        check("over the main window ⌘T and ⌘D stay its own", "false false true true", { self.quick.leave(); self.posedHolder = self.window; fresh("one", "The last part is ready by now. Shall I push it?") { pressed = [press("t"), press("d"), self.card.offers.hasPrefix("terminal"), press("y")] } }, { pressed.map(String.init).joined(separator: " ") })
+        check("over another app none", "false false", { self.posedHolder = self.peek; self.posedHolder = nil; fresh("one", "The very last part is ready. Shall I push it?") { pressed = [press("y"), self.card.offers.contains("⌘")] } }, { pressed.map(String.init).joined(separator: " ") })
+        check("tidy", "none", { self.card.close(); reset(); for x in self.world.layout.spaces.first(where: \.isQuick)?.sessions ?? [] { Service.run(["kill", String(x)]) } }, card)
         // Marked, and it stays until they come back.
         check("marked while in view", "true", stay: 1.5, { self.select(session: n("one")); soon(0.4) { self.markSession() } }, { [self] in String(session(n("one"))?.marked ?? false) })
         check("still when elsewhere", "true true", { self.select(session: n("notes")) }, { [self] in "\(session(n("one"))?.marked ?? false) \(session(n("one"))?.attention ?? false)" })
@@ -758,7 +779,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
     }
 
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "shots": (2, tryShots), "cards": (2.5, tryCards), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "stall": (3, { Thread.sleep(forTimeInterval: 0.6) }), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "shots": (2, tryShots), "cards": (2.5, tryCards), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

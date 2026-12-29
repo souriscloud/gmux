@@ -76,6 +76,7 @@ extension Controller {
         ("replies", "Reply cards", "when Claude or Codex stops with a question in its last words"),
         ("git", "Branch and changed files", "in the title and in splits"),
         ("update", "Update by itself", "at once while the window is closed, otherwise when you say so"),
+        ("stats", "Record of what gmux costs", "memory, processor, standstills; numbers only, only on this Mac; ⌘K: What gmux Costs"),
         ("finished", "Finished work calls for you", "off: only approvals, questions and errors do"),
         ("elsewhere", "Banner for other spaces", "over the space icons"),
         ("animation", "Animations", "spinners, pulses and slides"),
@@ -185,6 +186,7 @@ extension Controller {
             Command("sunrise", SMAppService.mainApp.status == .enabled ? "Do Not Open at Login" : "Open at Login", also: "start autostart startup mac") { self.bar.login() },
         ]
         c += Service.isStopped ? [Command("play", "Start Service", also: "background") { Service.start() }] : [
+            Command("gauge.with.dots.needle.33percent", "What gmux Costs", also: "stats performance memory cpu footprint log speed health") { self.showCosts() },
             Command("arrow.clockwise.circle", "Restart Service…", also: "background") { if self.may(self.world.sessions.map(\.id)) { self.bar.restart() } },
             Command("stop.circle", "Stop Service…", also: "background end all") { if self.may(self.world.sessions.map(\.id)) { self.bar.stop() } },
         ]

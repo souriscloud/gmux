@@ -3,6 +3,15 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.6
+
+- **Shortcuts go to what came last.** If a card comes while you are in the quick terminal, ⌘Y, ⌘⏎, ⌘T, ⌘N, ⌘D and ⌘W are for the card. Before, the quick terminal took them all, and ⌘W ended its session. What you type stays in the terminal.
+- **A card says what works.** It shows only the shortcuts that reach it at that moment. In the main window ⌘T and ⌘D stay what they are.
+- **The keyboard comes back.** After an answer you go on typing where you were, also in the quick terminal, which no longer goes away when the card opens a terminal.
+- **Beside, not on top.** A card no longer covers the quick terminal you are writing in.
+- **⌥⌘⏎ in the quick terminal** opens the next question, and no longer keeps the terminal as a tab.
+- **What gmux costs.** `gmux stats`, or *What gmux Costs* in ⌘K, shows memory, processor time and standstills day by day, and what happened last. Only numbers, only on your Mac, and it can be switched off.
+
 ## 0.10.5
 
 - **Cards for most of what agents want.** When Claude or Codex stops with a question in its own words, such as "Shall I push it?", a card comes with what it wrote and a field for your answer: *Yes, go ahead* with a click or ⌘Y, or your own words and ⏎. Before, only approvals and menus got a card, and only while you were in another app.

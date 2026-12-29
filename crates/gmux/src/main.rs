@@ -5,6 +5,7 @@ mod control;
 mod dirs;
 mod fresh;
 mod git;
+mod health;
 mod keep;
 mod layout;
 mod meter;
@@ -67,6 +68,8 @@ gmux dismiss                                what went wrong has been read
 gmux help agent                             how a program works gmux, in detail
 gmux dirs                                   folders to start in, recent ones first
 gmux status                                 the service: process, version, sessions, memory
+gmux stats [--json]                         what gmux itself costs, now and by day, and what
+                                            happened to it
 gmux refresh                                a new version of Claude for the sessions that wait;
                                             says which were left alone, and why
 gmux stop                                   end the service; agents and shells are opened
@@ -96,7 +99,7 @@ fn login(agent: &str, place: &layout::Place, options: &[String], words: &str) ->
 fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{m}\n\n{HELP}"));
     let first = args.next();
-    if ["text", "screen", "ask", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help", "said", "ended"].contains(&first.as_deref().unwrap_or("help")) {
+    if ["text", "screen", "ask", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help", "said", "ended", "stats"].contains(&first.as_deref().unwrap_or("help")) {
         // `gmux text 3 | head` ends quietly, as everywhere.
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
@@ -265,6 +268,10 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
             client::ask(&Request::Reply { session, id, text: args.collect::<Vec<_>>().join(" ") })?;
         }
         Some("mark") => drop(client::ask(&Request::Mark { session: args.next().ok_or_else(|| bad("which session?"))? })?),
+        Some("stats") => {
+            let v = client::ask(&Request::Stats)?.value.unwrap_or_default();
+            if args.next().as_deref() == Some("--json") { control::print(&v)? } else { print!("{}", health::show(&v)) }
+        }
         Some("ended") => control::print(&client::ask(&Request::Ended)?.value.unwrap_or_default())?,
         Some("reopen") => {
             let key = args.next().map(|k| k.parse().map_err(|_| bad("reopen needs a key from `gmux ended`, or nothing"))).transpose()?;

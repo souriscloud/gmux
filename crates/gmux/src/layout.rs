@@ -139,7 +139,7 @@ pub enum Edit {
 }
 
 /// Every feature that can be switched; all of them matter to the app as well.
-pub const OPTIONS: [(&str, &str); 22] = [
+pub const OPTIONS: [(&str, &str); 23] = [
     ("resume", "reopen sessions after a restart"),
     ("carry_on", "continue interrupted work by itself"),
     ("fresh", "update Claude in the background"),
@@ -151,6 +151,7 @@ pub const OPTIONS: [(&str, &str); 22] = [
     ("replies", "a card when an agent's last words are a question"),
     ("git", "branch and changed files"),
     ("update", "gmux updates by itself"),
+    ("stats", "a record of what gmux itself costs"),
     ("finished", "finished work calls for the person"),
     ("elsewhere", "banner for other spaces"),
     ("animation", "animations"),

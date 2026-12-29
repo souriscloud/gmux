@@ -61,10 +61,25 @@ shows them, with *Yes, go ahead* and a field for your own. A card never takes th
 keyboard by itself; ⌃⌥A or a click gives it the keyboard. One comes after the other, what
 you put away with esc does not come back by itself, and a half-written answer stays.
 
+Shortcuts are for what came last. If a card comes over the quick terminal or the small
+window, ⌘Y, ⌘⏎, ⌘T, ⌘N, ⌘D and ⌘W are the card's until it has gone, and the card sits
+beside the window. What you type still goes where you were typing. The main window keeps
+its own shortcuts and leaves only ⌘Y to the card. The line at the bottom of the card shows
+what works at that moment. Afterwards the keyboard is back where it was.
+
 An answer only goes to the words you read. If the agent has gone on since, if something
 unsent stands in its field or a menu is open, nothing is typed and the card says so.
 Questions with several answers to tick, and other agents, are answered in their
 terminal. *Answer cards* and *Reply cards* in the settings switch both kinds off.
+
+## What gmux costs
+
+`gmux stats`, or *What gmux Costs* in ⌘K: memory and processor time of the window, the
+service and the keeper, now and for each day, how often the window stood still for more
+than a quarter of a second, and the last starts, updates and troubles. Every five minutes
+one line of numbers goes to `~/.gmux/gmux.stats`, events to `~/.gmux/gmux.log`. No names,
+folders or texts are in either, nothing leaves your Mac, and both stay below a few
+megabytes. *Record of what gmux costs* in the settings switches it off.
 
 ## For agents and scripts
 

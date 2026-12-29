@@ -4,6 +4,7 @@
 use crate::agents::{self, by_name as agent, Homes, Saved};
 use crate::fresh;
 use crate::git;
+use crate::health;
 use crate::keep::{self, open_pty};
 use crate::layout::{Edit, Layout, Place};
 use crate::meter::{self, Limit, Meter};
@@ -257,7 +258,7 @@ fn state() -> MutexGuard<'static, State> {
     S.get_or_init(new).guard()
 }
 
-fn file(name: &str) -> PathBuf {
+pub fn file(name: &str) -> PathBuf {
     socket_path().with_extension(name)
 }
 
@@ -279,7 +280,10 @@ fn save(name: &str, what: &impl serde::Serialize) {
 }
 
 /// Shown in the window until dismissed. Never while the state is locked.
+#[track_caller]
 fn problem(text: String) {
+    // Not the text: it can have a name or a folder in it.
+    health::log(&format!("trouble, service.rs:{}", std::panic::Location::caller().line()));
     { let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("gmux: {text}\n")); }
     let mut st = state();
     if !st.problems.contains(&text) {
@@ -338,6 +342,7 @@ fn restore() {
         ids = held.clone();
     }
     LINES.store(layout.lines(), Relaxed);
+    health::begin(layout.on("stats"));
     {
         let mut st = state();
         st.restoring = true;
@@ -1052,6 +1057,7 @@ impl Session {
             };
             quiet = false;
             self.flags.said.fetch_add(1, Relaxed);
+            health::OUTPUT.fetch_add(n as u64, Relaxed);
             let mut s = self.screen.guard();
             let size = *self.size.guard();
             let out = s.links.strip(size.cols as usize * size.rows as usize, &buf[..n]);
@@ -1249,6 +1255,7 @@ fn gate() -> RwLockReadGuard<'static, ()> {
 /// Gives every session to the keeper, picture and history included, for the
 /// service of `exe` to go on with. This one then ends, and nothing else does.
 fn hand_over(exe: PathBuf) -> Result<(), String> {
+    let asked = Instant::now();
     let Ok(one) = RENEWING.try_lock() else { return Err("Claude is being updated in one of the sessions".into()) };
     let all: Vec<_> = state().sessions.values().cloned().collect();
     // What is typed from now on waits in the windows.
@@ -1292,6 +1299,7 @@ fn hand_over(exe: PathBuf) -> Result<(), String> {
     match r {
         Ok(g) => {
             std::mem::forget((g, one));
+            health::log(&format!("service gave {} sessions to another one in {} ms", all.len(), asked.elapsed().as_millis()));
             thread(|| {
                 // The answer still has to get out.
                 std::thread::sleep(Duration::from_millis(30));
@@ -1326,6 +1334,7 @@ pub fn keeper_gone() {
         std::thread::sleep(Duration::from_millis(200));
         let needed = { let st = state(); !st.closing && !st.sessions.is_empty() };
         if needed {
+            health::log("keeper has gone");
             if let Err(e) = keep::link(give) {
                 problem(format!("{e}. Sessions go on, but would end with gmux's service."));
                 announce();
@@ -2420,6 +2429,14 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
             announce();
             Reply::default()
         }
+        Request::Stats => {
+            let n = state().sessions.len();
+            Reply { value: Some(health::report(n)), ..Default::default() }
+        }
+        Request::Stalled { ms } => {
+            health::stalled(ms);
+            Reply::default()
+        }
         Request::Version => Reply { text: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() },
         Request::Attach { .. } | Request::Watch => return Err("not here".into()),
     })
@@ -2445,11 +2462,14 @@ fn serve_client(mut conn: UnixStream) -> io::Result<()> {
                 let w = Arc::new(Watcher::default());
                 state().watchers.push(w.clone());
                 w.begin(serde_json::to_vec(&world())?);
+                let app = crate::client::owner(&conn).filter(|p| process_name(*p).as_deref() == Some("gmux-app"));
+                app.inspect(|p| health::app(*p, true));
                 let (out, to) = (w.clone(), conn.try_clone()?);
                 thread(move || out.run(to));
                 // Until it goes: nothing more comes from there.
                 while conn.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
                 w.end();
+                app.inspect(|p| health::app(*p, false));
                 state().watchers.retain(|x| !Arc::ptr_eq(x, &w));
                 let _ = conn.shutdown(std::net::Shutdown::Both);
                 return Ok(());
@@ -2551,10 +2571,18 @@ pub fn run() -> io::Result<()> {
     restore();
     drop(hold);
     announce();
+    let (n, on) = { let st = state(); (st.sessions.len(), st.layout.on("stats")) };
+    health::begin(on);
+    health::log(&format!("service {} started, {n} sessions", env!("CARGO_PKG_VERSION")));
+    health::tick(n, on);
     let mut folder = events.folder();
-    thread(|| loop {
-        std::thread::sleep(Duration::from_secs(60));
-        if state().layout.on("fresh") {
+    let mut refreshed = Instant::now();
+    thread(move || loop {
+        std::thread::sleep(Duration::from_secs_f64(health::every().min(60.0)));
+        let (n, on) = { let st = state(); (st.sessions.len(), st.layout.on("stats")) };
+        health::tick(n, on);
+        if refreshed.elapsed() > Duration::from_secs(55) && state().layout.on("fresh") {
+            refreshed = Instant::now();
             refresh(false);
         }
     });
@@ -2582,6 +2610,7 @@ pub fn run() -> io::Result<()> {
             break;
         }
     }
+    health::log("service ends");
     // What runs now is what comes back, so nothing is taken off the list any more.
     save_sessions();
     let all: Vec<_> = {
