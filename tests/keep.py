@@ -2,7 +2,7 @@
 """Programs outlive the service: when it crashes, when another version takes
 over, and when the keeper itself is gone.
 usage: tests/keep.py [names]   (all by default, each on a service of its own)"""
-import json, os, re, shutil, signal, subprocess, sys, threading, time
+import json, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e
 from e2e import BIN, DIR, ENV, Window, gmux, wait
@@ -126,9 +126,15 @@ def update():
 
 # Fills the screen, again whenever it hears that its size changed.
 FULL = r"""
-import os, signal, sys
+import os, signal, sys, time
+had = None
 def draw():
-    c, r = os.get_terminal_size()
+    global had
+    # As Claude does it: a moment later, and only if the size is another one.
+    time.sleep(0.03)
+    c, r = now = os.get_terminal_size()
+    if now == had: return
+    had = now
     sys.stdout.write("\033[H\033[2J" + "".join(f"\033[{y + 1};1H" + (f"{y:03}" + "=" * 500)[:c - 1] + "|" for y in range(r))); sys.stdout.flush()
 signal.signal(signal.SIGWINCH, lambda *_: None)
 signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGWINCH])
@@ -160,6 +166,24 @@ def resized():
     # Each takeover starts a spare service, which waits this long for its turn.
     time.sleep(0.7)
     print("ok  a window resized while another service takes over is not cut")
+
+
+def there_and_back():
+    """Two sizes so close together that the program only sees the one it had."""
+    gmux("new", "-n", "full", "--size", "120x41", "--", sys.executable, "-c", FULL)
+    def whole(): l = gmux("screen", "full").splitlines(); return len(l) == 41 and all(x.startswith(f"{y:03}=") and len(x) == 120 and x.endswith("|") for y, x in enumerate(l))
+    wait(whole, "never drawn")
+    def frame(kind, x): b = json.dumps(x).encode(); return bytes([kind]) + struct.pack("<I", len(b)) + b
+    def size(c, r): return {"cols": c, "rows": r, "width": c * 8, "height": r * 16}
+    for i in range(5):
+        s = socket.socket(socket.AF_UNIX); s.connect(SOCK)
+        s.sendall(frame(1, {"do": "attach", "session": "full", "size": size(97, 34)}) + frame(3, size(120, 41)))
+        threading.Thread(target=lambda: [None for _ in iter(lambda: s.recv(65536), b"")], daemon=True).start()
+        wait(lambda: ls()["full"]["attached"], "no window")
+        time.sleep(0.15)
+        wait(whole, lambda: "cut, and not drawn again:\n" + gmux("screen", "full"), 4)
+        s.shutdown(socket.SHUT_RDWR); time.sleep(0.1)
+    print("ok  a program that did not notice a change of size draws itself again")
 
 
 def just_quiet():
@@ -309,7 +333,7 @@ def history():
     print(f"ok  keeps as many lines as set; {b / 1e6:.0f} MB with {n} of them, packed")
 
 
-ALL = [crash, again_and_again, update, resized, just_quiet, without_keeper, hangs, both, stop, shutdown, deaf, folder, empty, history]
+ALL = [crash, again_and_again, update, resized, there_and_back, just_quiet, without_keeper, hangs, both, stop, shutdown, deaf, folder, empty, history]
 
 if __name__ == "__main__":
     names = sys.argv[1:]

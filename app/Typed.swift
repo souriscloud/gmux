@@ -56,7 +56,7 @@ extension Controller {
         if let at = rest.range(of: "(^| )@\\S*$", options: .regularExpression) {
             let name = rest[at].trimmingCharacters(in: .whitespaces).dropFirst()
             rest = String(rest[..<at.lowerBound])
-            let fit = world.layout.spaces.filter { name.isEmpty || Folder.score([Folder.key(String(name))], Folder.key($0.name), []) != nil }
+            let fit = world.layout.shown.filter { name.isEmpty || Folder.score([Folder.key(String(name))], Folder.key($0.name), []) != nil }
             guard let s = fit.first else { return [] }
             place["space"] = s.id
             to = " @ \(s.name)"
@@ -88,12 +88,12 @@ extension Controller {
             side(["split", "right"], false, "start something to the right"), side(["down", "below"], true, "start something below"),
             Verb(names: ["go", "to"], usage: "go [session]", help: "switch to a session") { self.sessions($0, "Go to") { self.select(session: $0.id) } },
             Verb(names: ["space"], usage: "space [name]", help: "switch to a space, or make one") { q in
-                Entry.filter(q, l.spaces.map { x in Entry(Icon.image(x.icon, 18, Tint.color(x.color) ?? .white), "Go to \(x.name)", .run { self.go(x.id) }) })
+                Entry.filter(q, l.shown.map { x in Entry(Icon.image(x.icon, 18, Tint.color(x.color) ?? .white), "Go to \(x.name)", .run { self.go(x.id) }) })
                     + (q.isEmpty ? [] : [Entry(self.icon("plus"), "New Space “\(q)”", .run { self.make(q) })])
             },
             Verb(names: ["send", "move"], usage: "send [space]", help: "send this tab to a space") { q in
                 guard let t else { return [] }
-                return Entry.filter(q, l.spaces.filter { $0.id != s?.id }.map { x in Entry(Icon.image(x.icon, 18, Tint.color(x.color) ?? .white), "Send “\(self.title(t))” to \(x.name)", .run { self.send(t.id, to: x.id) }) })
+                return Entry.filter(q, l.shown.filter { $0.id != s?.id }.map { x in Entry(Icon.image(x.icon, 18, Tint.color(x.color) ?? .white), "Send “\(self.title(t))” to \(x.name)", .run { self.send(t.id, to: x.id) }) })
             },
             Verb(names: ["group"], usage: "group [name]", help: "put this tab in a group") { q in
                 guard let t, let s else { return [] }

@@ -418,10 +418,18 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         check("and out of it", "true true", { Service.edit("break", ["session": n("gmux")]) }, { [self] in "\(isPrivate(n("gmux"))) \(isPrivate(n("notes")))" })
         check("no longer", "false false false", { for w in ["gmux", "notes"] { Service.edit("set", ["id": tab(w), "private": false]) }; tell("gmux", "idle") }, { [self] in "\(isPrivate(n("gmux"))) \(isPrivate(n("notes"))) \(stage.locked)" })
         check("quick terminal", "true Quick", { self.keys.pretend(.quick) }, { [self] in "\(quick.isVisible) \(world.layout.space(of: world.layout.tab(with: quick.session)?.id)?.name ?? "-")" })
+        check("not among the spaces", "", {}, { [self] in (world.layout.shown.map(\.name) + others().map(\.title)).filter { $0.contains("Quick") && $0.contains("pace") || $0 == "Quick" }.joined() })
+        check("chosen in a list it opens there", "true false", { let q = self.quick.session ?? 0; self.quick.toggle(); soon(0.3) { self.select(session: q) } }, { [self] in "\(self.quick.isVisible) \(self.tab?.sessions.contains(self.quick.session ?? 0) ?? false)" })
         var fast = 0
+        check("a private one", "false true", { fast = self.quick.session ?? 0; self.quick.toggle(); Service.edit("set", ["id": self.world.layout.tab(with: fast)!.id, "private": true]) }, { [self] in "\(quick.isVisible) \(isPrivate(fast))" })
+        check("comes behind its lock", "false true true", { self.select(session: fast) }, { [self] in "\(quick.isVisible) \(stage.locked) \(focused == fast)" })
+        check("open for all again", "false", { Service.edit("set", ["id": self.world.layout.tab(with: fast)!.id, "private": false]) }, { [self] in String(isPrivate(fast)) })
+        check("and back again, the only one", "true true 1", { self.select(session: n("notes")); self.quick.toggle() }, { [self] in "\(quick.isVisible) \(quick.session == fast) \(world.layout.spaces.last?.sessions.count ?? 0)" })
         check("put away, and it goes on", "false true", { fast = self.quick.session ?? 0; self.quick.toggle() }, { [self] in "\(quick.isVisible) \(session(fast) != nil)" })
         check("the same again", "true", { self.quick.toggle() }, { [self] in String(quick.session == fast) })
         check("kept as a tab", "Home false", { self.go(self.world.layout.spaces[0].id); self.quick.keep() }, { [self] in "\(world.layout.space(of: world.layout.tab(with: fast)?.id)?.name ?? "-") \(quick.isVisible)" })
+        check("and its space is gone", "false", {}, { [self] in String(world.layout.spaces.contains(where: \.isQuick)) })
+        check("ended, it leaves nothing", "false false", { self.quick.toggle(); soon(1) { if let q = self.quick.session { Service.run(["kill", String(q)]) } } }, { [self] in "\(quick.isVisible) \(world.layout.spaces.contains(where: \.isQuick))" })
         check("fold a group", "-1", { Service.edit("set", ["id": self.world.layout.group(of: tab("gmux"))!.id, "collapsed": true]) }, { String(self.sidebar.line(tab("gmux"))) })
         func tap(_ code: UInt16) { if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code) { _ = menus.key(e) } }
         check("closed, but the tab in view shows", "true true", { self.select(tab: tab("gmux")) }, { [self] in "\(sidebar.line(tab("gmux")) >= 0) \(world.layout.group(of: tab("gmux"))?.collapsed ?? false)" })

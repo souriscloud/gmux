@@ -7,7 +7,7 @@ import GhosttyKit
 final class Quick: Frame {
     private unowned let c: Controller
     private let chips = NSStackView(), hint = KeyCaps(), light = About.Light()
-    private var last: Int?, wanted: Int?, starting = false
+    private var last: Int?, wanted: Int?, kept: Int?, starting = false
     private static let name = "Quick"
 
     init(_ c: Controller) {
@@ -34,7 +34,7 @@ final class Quick: Frame {
 
     /// The space they are in, wherever it was moved to and whatever it is called now.
     private var space: Space? {
-        c.world.layout.space(Controller.defaults.object(forKey: "quick") as? Int) ?? c.world.layout.spaces.first { $0.name == Quick.name && $0.icon == "bolt.fill" }
+        c.world.layout.space(Controller.defaults.object(forKey: "quick") as? Int).flatMap { $0.isQuick ? $0 : nil } ?? c.world.layout.spaces.first(where: \.isQuick)
     }
     /// Not the private ones: those open in the main window only.
     private var sessions: [Int] { space?.sessions.filter { !c.isPrivate($0) } ?? [] }
@@ -65,11 +65,12 @@ final class Quick: Frame {
             }
         }
         if let space { return start(space.id) }
-        Service.edit("add_space", ["name": Quick.name, "icon": "bolt.fill", "color": "purple"]) { [self] in if let id = $0 { start(id) } else { starting = false } }
+        Service.edit("add_space", ["name": Quick.name, "icon": "bolt.fill", "color": "purple", "quick": true]) { [self] in if let id = $0 { start(id) } else { starting = false } }
     }
 
-    private func come(_ id: Int) {
+    func come(_ id: Int) {
         guard c.session(id) != nil else { return }
+        if isVisible, session == id { return Controller.test == nil ? makeKeyAndOrderFront(nil) : () }
         let new = !isVisible
         c.free(id)
         if new {
@@ -111,6 +112,11 @@ final class Quick: Frame {
     }
 
     func renew() {
+        // Once it is known to be elsewhere, or it would come back here.
+        if let id = kept, !(c.world.layout.space(of: c.world.layout.tab(with: id)?.id)?.isQuick ?? true) {
+            kept = nil
+            c.present(id)
+        }
         if let w = wanted, c.session(w) != nil {
             wanted = nil
             return come(w)
@@ -152,10 +158,13 @@ final class Quick: Frame {
     /// An ordinary tab, in the space that is in use.
     func keep() {
         guard let id = session, let t = c.world.layout.tab(with: id) else { return }
-        guard let to = (c.current?.id == space?.id ? c.world.layout.spaces.first { $0.id != space?.id } : c.current) else { return NSSound.beep() }
+        guard let to = c.current else { return NSSound.beep() }
         leave()
         last = nil
-        Service.edit("move", ["id": t.id, "space": to.id]) { [c] _ in c.present(id) }
+        Service.edit("move", ["id": t.id, "space": to.id]) { [self] _ in
+            kept = id
+            renew()
+        }
     }
 
     override func command(_ k: String, _ e: NSEvent) {

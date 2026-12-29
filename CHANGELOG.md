@@ -3,6 +3,11 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.4
+
+- **The cut-off picture, now for good.** 0.10.3 only fixed half of it: Claude does not notice a size that changes and is back at once, and went on drawing into what was left. gmux now has it draw itself again after every change of size and after every update, which also repairs what is broken already.
+- **Quick terminals leave nothing behind.** They have no space among yours any more, and nothing stays once the last one ends. One that still runs comes back with ⌃⌥T, or from ⌘K.
+
 ## 0.10.3
 
 - **No more cut-off picture after an update.** Claude could stay drawn too small, with lines cut off on the right and what you typed below its field, when the window got its size just while gmux's service changed.

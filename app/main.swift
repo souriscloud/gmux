@@ -45,7 +45,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var inside = false, refusal: String?
     private let empty = NSTextField(labelWithString: "")
 
-    var current: Space? { world.layout.space(spaceID) ?? world.layout.spaces.first }
+    var current: Space? { world.layout.shown.first { $0.id == spaceID } ?? world.layout.shown.first }
     var tint: NSColor { Tint.color(current?.color ?? "") ?? .controlAccentColor }
     var tab: Item? { stage.tab }
     var focused: Int? { stage.focused }
@@ -324,10 +324,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: going places
 
-    func select(tab id: Int) { if let t = world.layout.item(id), !t.group { show(t, nil) } }
+    /// Those open in their own window, unless they are private: it has no lock.
+    private func isQuick(_ id: Int) -> Bool { !isPrivate(id) && world.layout.space(of: world.layout.tab(with: id)?.id)?.isQuick ?? false }
+
+    func select(tab id: Int) {
+        guard let t = world.layout.item(id), !t.group else { return }
+        if let s = t.sessions.first, isQuick(s) { return quick.come(s) }
+        show(t, nil)
+    }
 
     func select(session id: Int) {
         guard let t = world.layout.tab(with: id) else { return }
+        if isQuick(id) { return quick.come(id) }
         let from = index(spaceID), s = world.layout.space(of: t.id)
         show(t, id, step: index(s?.id ?? 0) - from)
         stage.focus(id)
@@ -361,7 +369,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func stepSpace(_ by: Int) {
-        let all = world.layout.spaces, i = index(spaceID) + by
+        let all = world.layout.shown, i = index(spaceID) + by
         if all.indices.contains(i) { go(all[i].id) }
     }
 
@@ -412,6 +420,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Brings the window back, with this session if one is given.
     func present(_ id: Int?) {
+        if let id, isQuick(id) { return quick.come(id) }
         if Controller.test == nil {
             NSApp.setActivationPolicy(.regular)
             window.makeKeyAndOrderFront(nil)
@@ -440,8 +449,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func digit(_ e: NSEvent) -> Bool {
         let keys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
-        guard e.modifierFlags.intersection([.command, .control, .option, .shift]) == .control, e.window === window, let i = keys.firstIndex(of: e.keyCode), world.layout.spaces.indices.contains(i) else { return false }
-        go(world.layout.spaces[i].id)
+        guard e.modifierFlags.intersection([.command, .control, .option, .shift]) == .control, e.window === window, let i = keys.firstIndex(of: e.keyCode), world.layout.shown.indices.contains(i) else { return false }
+        go(world.layout.shown[i].id)
         return true
     }
 
@@ -452,7 +461,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func endSpace() { if let s = current { end(s.sessions) } }
     @objc func endAll() { if other() { return }; end(world.sessions.map(\.id)) }
     @objc func goto(_ i: NSMenuItem) { if let all = current?.tabs, all.indices.contains(i.tag) { show(all[i.tag], nil) } }
-    @objc func gotoSpace(_ i: NSMenuItem) { if world.layout.spaces.indices.contains(i.tag) { go(world.layout.spaces[i.tag].id) } }
+    @objc func gotoSpace(_ i: NSMenuItem) { if world.layout.shown.indices.contains(i.tag) { go(world.layout.shown[i.tag].id) } }
     @objc func next() { step(1) }
     @objc func previous() { step(-1) }
     @objc func nextSpace() { stepSpace(1) }

@@ -410,7 +410,7 @@ impl Terminal {
         m.value
     }
 
-    fn alternate(&self) -> bool {
+    pub fn alternate(&self) -> bool {
         let mut v = 0i32;
         unsafe { ghostty_terminal_get(self.raw, DATA_ACTIVE_SCREEN, &mut v as *mut _ as _) };
         v == 1

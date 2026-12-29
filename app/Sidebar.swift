@@ -550,7 +550,7 @@ final class SpaceBar: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update() {
-        let all = c.world.layout.spaces
+        let all = c.world.layout.shown
         while buttons.count > all.count { buttons.removeLast().removeFromSuperview() }
         while buttons.count < all.count {
             let b = SpaceButton(c)

@@ -144,7 +144,7 @@ extension Controller {
         case "hide": window.performClose(nil)
         case "space":
             let key = try need("which space?")
-            guard let s = world.layout.spaces.first(where: { String($0.id) == key }) ?? world.layout.spaces.first(where: { $0.name.lowercased() == key.lowercased() }) else { throw Refused("no space \(key)") }
+            guard let s = world.layout.shown.first(where: { String($0.id) == key }) ?? world.layout.shown.first(where: { $0.name.lowercased() == key.lowercased() }) else { throw Refused("no space \(key)") }
             go(s.id)
         case "frame":
             let n = rest.compactMap(Double.init)

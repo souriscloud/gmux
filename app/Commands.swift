@@ -134,7 +134,7 @@ extension Controller {
 
     func others() -> [Command] {
         var c = [Command("square.stack.3d.up.badge.plus", "New Space…", page: newSpace())]
-        for (i, s) in world.layout.spaces.enumerated() where s.id != current?.id { c.append(Command("arrow.right.square", "Go to Space “\(s.name)”", i < 9 ? "⌃\(i + 1)" : "") { self.go(s.id) }) }
+        for (i, s) in world.layout.shown.enumerated() where s.id != current?.id { c.append(Command("arrow.right.square", "Go to Space “\(s.name)”", i < 9 ? "⌃\(i + 1)" : "") { self.go(s.id) }) }
         c += [
             Command("sidebar.left", "Show or Hide Sidebar", "⌃⌘S") { NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil) },
             Command("pencil.and.outline", "Name and Colour…", "⌘R", also: "rename title color session split group space tab") { self.nameIt() },
@@ -233,8 +233,8 @@ extension Controller {
             Command("folder.badge.plus", "New Empty Group…", page: .ask("Name of the group", verb: "Create") { Service.edit("add_group", ["space": s.id, "name": $0]) }),
         ]
         if i > 0 { c.append(Command("arrow.left", "Move Space Left") { Service.edit("move_space", ["id": s.id, "to": i - 1]) }) }
-        if i < world.layout.spaces.count - 1 { c.append(Command("arrow.right", "Move Space Right") { Service.edit("move_space", ["id": s.id, "to": i + 1]) }) }
-        if world.layout.spaces.count > 1 { c.append(Command("trash", "Delete Space, Keep Its Sessions…", also: "remove") { self.delete(s) }) }
+        if i < world.layout.shown.count - 1 { c.append(Command("arrow.right", "Move Space Right") { Service.edit("move_space", ["id": s.id, "to": i + 1]) }) }
+        if world.layout.shown.count > 1 { c.append(Command("trash", "Delete Space, Keep Its Sessions…", also: "remove") { self.delete(s) }) }
         if !s.sessions.isEmpty { c.append(Command("xmark.square", "End All in “\(s.name)”…", also: "quit kill close") { self.end(s.sessions) }) }
         return c
     }
@@ -370,7 +370,7 @@ extension Controller {
     }
 
     private func spacePage(_ i: Item, _ from: Space) -> Page {
-        Page.list("Send to space") { [self] in world.layout.spaces.filter { $0.id != from.id }.map { s in Entry(Icon.image(s.icon, 18, Tint.color(s.color) ?? .white), s.name, .run { self.send(i.id, to: s.id) }) } }
+        Page.list("Send to space") { [self] in world.layout.shown.filter { $0.id != from.id }.map { s in Entry(Icon.image(s.icon, 18, Tint.color(s.color) ?? .white), s.name, .run { self.send(i.id, to: s.id) }) } }
     }
 
     // MARK: ending
@@ -398,7 +398,7 @@ extension Controller {
 
     private func delete(_ s: Space) {
         let i = world.layout.spaces.firstIndex { $0.id == s.id } ?? 0
-        let to = world.layout.spaces[i == 0 ? 1 : i - 1].name
+        let to = world.layout.shown[i == 0 ? 1 : i - 1].name
         let a = NSAlert()
         a.messageText = "Delete the space “\(s.name)”?"
         a.informativeText = "Nothing is stopped: its \(s.sessions.count) sessions move to “\(to)”. Its colour, icon, folder and profile are lost."

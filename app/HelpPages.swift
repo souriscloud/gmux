@@ -53,7 +53,7 @@ extension Help {
             .points([
                 ("keyboard", "⌃⌥T, anywhere", "It comes down in the folder you used last. The same again, or a click elsewhere, puts it away; what runs in it goes on."),
                 ("plus", "More than one", "⌘T opens another, ⌘1 to ⌘9 go between them, ⌘W ends one."),
-                ("arrow.down.right.and.arrow.up.left", "Keep it", "⌘⏎ turns it into an ordinary tab in the space you are in. The others are in the space “Quick”."),
+                ("arrow.down.right.and.arrow.up.left", "Keep it", "⌘⏎ turns it into an ordinary tab in the space you are in. The others are not among your tabs, and gone once they end."),
                 ("switch.2", "Another shortcut", "Both shortcuts that work in every app can be changed or switched off in Settings (⌘,)."),
             ]),
         ]),

@@ -6,6 +6,10 @@ use crate::status::State;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -35,6 +39,10 @@ pub struct Space {
     pub env: BTreeMap<String, String>,
     /// `done`: only what blocks still calls; `all`: nothing does.
     pub mute: String,
+    /// Holds the quick terminals: not shown among the spaces, always last, and
+    /// gone with the last of them.
+    #[serde(skip_serializing_if = "is_false")]
+    pub quick: bool,
     pub items: Vec<Item>,
 }
 
@@ -83,7 +91,7 @@ pub struct Place {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Edit {
-    AddSpace { name: String, #[serde(default)] icon: String, #[serde(default)] color: String },
+    AddSpace { name: String, #[serde(default)] icon: String, #[serde(default)] color: String, #[serde(default)] quick: bool },
     /// Also for tabs and groups; what is left out stays.
     Set {
         id: u32,
@@ -217,7 +225,13 @@ impl Layout {
         let mut l: Layout = serde_json::from_str(text).map_err(|e| e.to_string())?;
         l.mend();
         l.keep(alive);
+        for s in &mut l.spaces {
+            // As the app made it before 0.10.4.
+            s.quick |= s.name == "Quick" && s.icon == "bolt.fill";
+        }
+        l.spaces.retain(|s| !s.quick || !s.items.is_empty());
         l.at_least_one();
+        l.spaces.sort_by_key(|s| s.quick);
         Ok(l)
     }
 
@@ -281,9 +295,9 @@ impl Layout {
     }
 
     fn at_least_one(&mut self) {
-        if self.spaces.is_empty() {
+        if self.spaces.iter().all(|s| s.quick) {
             let id = self.id();
-            self.spaces.push(Space { id, name: "Home".into(), icon: "house.fill".into(), color: "blue".into(), ..Default::default() });
+            self.spaces.insert(0, Space { id, name: "Home".into(), icon: "house.fill".into(), color: "blue".into(), ..Default::default() });
         }
     }
 
@@ -412,7 +426,23 @@ impl Layout {
     }
 
     pub fn ended(&mut self, session: u32) {
+        let used = self.used();
         self.drop_session(session);
+        self.sweep(used);
+    }
+
+    /// Those for quick terminals with something in them. One that was only just
+    /// made is empty too, until its first session is there.
+    fn used(&self) -> Vec<u32> {
+        self.spaces.iter().filter(|s| s.quick && !s.items.is_empty()).map(|s| s.id).collect()
+    }
+
+    fn sweep(&mut self, used: Vec<u32>) {
+        self.spaces.retain(|s| !(s.items.is_empty() && used.contains(&s.id)));
+    }
+
+    fn ordinary(&self) -> usize {
+        self.spaces.iter().filter(|s| !s.quick).count()
     }
 
     /// The space a new session would land in.
@@ -451,13 +481,14 @@ impl Layout {
     pub fn edit(&mut self, e: Edit) -> Done {
         let mut l = self.clone();
         let r = l.apply(e)?;
+        l.sweep(self.used());
         *self = l;
         Ok(r)
     }
 
     fn apply(&mut self, e: Edit) -> Done {
         match e {
-            Edit::AddSpace { name, icon, color } => {
+            Edit::AddSpace { name, icon, color, quick } => {
                 let id = self.id();
                 let icon = if icon.is_empty() { "circle.fill".into() } else { icon };
                 let color = if color.is_empty() {
@@ -467,7 +498,8 @@ impl Layout {
                 } else {
                     color
                 };
-                self.spaces.push(Space { id, name, icon, color, ..Default::default() });
+                let at = if quick { self.spaces.len() } else { self.ordinary() };
+                self.spaces.insert(at, Space { id, name, icon, color, quick, ..Default::default() });
                 return Ok(Some(id));
             }
             Edit::Set { id, name, color, icon, folder, collapsed, mute, private } => {
@@ -516,11 +548,12 @@ impl Layout {
             Edit::MoveSpace { id, to } => {
                 let n = self.spaces.iter().position(|s| s.id == id).ok_or("no such space")?;
                 let s = self.spaces.remove(n);
-                self.spaces.insert(to.min(self.spaces.len()), s);
+                let at = if s.quick { self.spaces.len() } else { to.min(self.ordinary()) };
+                self.spaces.insert(at, s);
             }
             Edit::DeleteSpace { id } => {
                 let n = self.spaces.iter().position(|s| s.id == id).ok_or("no such space")?;
-                if self.spaces.len() == 1 {
+                if !self.spaces[n].quick && self.ordinary() == 1 {
                     return Err("this is the only space".into());
                 }
                 let s = self.spaces.remove(n);
@@ -721,7 +754,7 @@ mod tests {
     fn spaces() {
         let mut l = with(3);
         assert_eq!(show(&l), "Home[101 102 103]");
-        let w = l.edit(Edit::AddSpace { name: "Work".into(), icon: "".into(), color: "".into() }).unwrap().unwrap();
+        let w = l.edit(Edit::AddSpace { name: "Work".into(), icon: "".into(), color: "".into(), quick: false }).unwrap().unwrap();
         assert_ne!(l.spaces[1].color, l.spaces[0].color);
         let t = tab(&mut l, 102);
         l.edit(Edit::Move { id: t, space: w, group: None, at: None }).unwrap();
@@ -845,6 +878,36 @@ mod tests {
         assert!(Layout::load("rubbish", &HashSet::new()).is_err());
         let back = Layout::load(&serde_json::to_string(&l).unwrap(), &[101].into()).unwrap();
         assert_eq!(show(&back), "Home[{Api: 101}]");
+    }
+
+    #[test]
+    fn quick_terminals_leave_nothing_behind() {
+        let mut l = Layout::new();
+        l.started(1, &Place::default()).unwrap();
+        let add = |l: &mut Layout, quick| l.edit(Edit::AddSpace { name: "Q".into(), icon: "".into(), color: "".into(), quick }).unwrap().unwrap();
+        let q = add(&mut l, true);
+        let w = add(&mut l, false);
+        // Always last, and there until its first session comes.
+        l.edit(Edit::MoveSpace { id: l.spaces[0].id, to: 9 }).unwrap();
+        assert_eq!(l.spaces.iter().map(|s| s.quick).collect::<Vec<_>>(), [false, false, true]);
+        for s in [2, 3] {
+            l.started(s, &Place { space: Some(q), ..Default::default() }).unwrap();
+        }
+        l.ended(2);
+        assert!(l.space(q).is_ok());
+        // The last one, kept as an ordinary tab.
+        let t = l.tab_of(3).unwrap().id;
+        l.edit(Edit::Move { id: t, space: w, group: None, at: None }).unwrap();
+        assert!(l.space(q).is_err() && l.sessions().contains(&3));
+        let q = add(&mut l, true);
+        l.started(4, &Place { space: Some(q), ..Default::default() }).unwrap();
+        l.ended(4);
+        assert!(l.space(q).is_err());
+        // One from before, empty.
+        let mut old = l.clone();
+        old.spaces.insert(0, Space { id: 99, name: "Quick".into(), icon: "bolt.fill".into(), ..Default::default() });
+        let l = Layout::load(&serde_json::to_string(&old).unwrap(), &old.sessions()).unwrap();
+        assert!(l.spaces.iter().all(|s| !s.quick && s.id != 99));
     }
 
     #[test]

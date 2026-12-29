@@ -15,6 +15,8 @@ struct Layout: Decodable, Equatable {
     var lines: Int { history ?? 50_000 }
 
     init(spaces: [Space] = []) { self.spaces = spaces }
+    /// Without the one for quick terminals, which comes last.
+    var shown: [Space] { spaces.filter { !$0.isQuick } }
     func on(_ option: String) -> Bool { options[option] ?? !["carry_on", "agents_answer", "agents_end"].contains(option) }
     /// Whether its tab, group or space is muted: "", "done" or "all".
     func mute(_ session: Int) -> String {
@@ -35,7 +37,10 @@ struct Space: Decodable, Equatable {
     var name, icon, color, folder: String
     var env: [String: String]
     var mute: String
+    /// Missing from services that do not know it.
+    var quick: Bool?
     var items: [Item]
+    var isQuick: Bool { quick ?? false }
 
     /// Top to bottom, those in groups too.
     var tabs: [Item] { items.flatMap { $0.group ? $0.tabs : [$0] } }

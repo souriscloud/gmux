@@ -56,6 +56,8 @@ struct Session {
     /// All its variables, to start its program again.
     env: BTreeMap<String, String>,
     size: Mutex<Size>,
+    /// Counts its changes.
+    sizes: AtomicU64,
     pid: AtomicI32,
     pty: File,
     flags: Arc<Flags>,
@@ -577,12 +579,44 @@ impl Session {
         }
     }
 
-    fn resize(&self, screen: &mut Screen, s: Size) {
+    fn resize(self: &Arc<Self>, screen: &mut Screen, s: Size) {
         let s = s.sane();
         let (w, h) = cell(s);
         screen.vt.resize(s.cols, s.rows, w, h);
-        *self.size.guard() = s;
+        let old = std::mem::replace(&mut *self.size.guard(), s);
         set_size(self.pty.as_raw_fd(), s);
+        if (old.cols, old.rows) == (s.cols, s.rows) || !screen.vt.alternate() {
+            return;
+        }
+        // A smaller screen cuts the picture of a full-screen program. If it soon
+        // has its old size again the program may see no change, as Claude does,
+        // and then draws only what is new into what is left.
+        let n = self.sizes.fetch_add(1, Relaxed) + 1;
+        let s = self.clone();
+        thread(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            if s.sizes.load(Relaxed) == n {
+                s.redraw();
+            }
+        });
+    }
+
+    /// Programs draw themselves again when they see another size.
+    fn redraw(&self) {
+        let said = self.flags.said.load(Relaxed);
+        for less in [1, 0] {
+            {
+                let z = self.size.guard();
+                set_size(self.pty.as_raw_fd(), Size { rows: z.rows.saturating_sub(less).max(1), ..*z });
+            }
+            // Until it had time to see it, which one that is busy says by going on.
+            for _ in 0..if less == 1 { 10 } else { 0 } {
+                std::thread::sleep(Duration::from_millis(100));
+                if self.flags.said.load(Relaxed) != said {
+                    break;
+                }
+            }
+        }
     }
 
     /// Costs one call per piece of output unless the program in front changed.
@@ -1256,18 +1290,10 @@ fn adopt(link: &keep::Link, id: u32) -> Result<(), String> {
         let a = s.info().agent;
         state().limits.insert((a.clone(), s.account(&a)), m.limits);
     }
-    if !planned {
-        // Programs draw themselves again when the size changes.
+    // A full-screen program always: up to 0.10.3 its picture could be cut.
+    if !planned || s.screen.guard().vt.alternate() {
         let s = s.clone();
-        thread(move || {
-            for less in [1, 0] {
-                {
-                    let z = s.size.guard();
-                    set_size(s.pty.as_raw_fd(), Size { rows: z.rows.saturating_sub(less).max(1), ..*z });
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        });
+        thread(move || s.redraw());
     }
     enter(s, &Place::default(), true)
 }
@@ -1795,6 +1821,7 @@ fn session(id: u32, h: Held, pty: File, pid: i32, flags: Arc<Flags>, vt: Termina
         homes: Homes::new(&h.env),
         env: h.env,
         size: Mutex::new(h.size),
+        sizes: AtomicU64::new(0),
         pid: AtomicI32::new(pid),
         pty,
         flags,
