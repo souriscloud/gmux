@@ -9,7 +9,7 @@ from reply import DIR, ENV, HOME, gmux, put, start, wait
 APP = os.path.abspath(sys.argv[1]) + "/Contents/MacOS"
 reply.home()
 os.makedirs(HOME + "/repo/src"); os.makedirs(HOME + "/repo/.git"); os.makedirs(HOME + "/repo/Bad.app/Contents"); os.makedirs(HOME + "/.config/ghostty")
-put("repo/src/a.rs", "fn main() {}\n"); put("repo/run.command", "#!/bin/sh\ntouch /tmp/no\n"); os.mkfifo(HOME + "/repo/pipe"); put(".config/ghostty/config", "")
+put("repo/src/a.rs", "fn main() {}\n"); put("repo/run.command", "#!/bin/sh\ntouch /tmp/no\n"); os.mkfifo(HOME + "/repo/pipe"); put(".config/ghostty/config", "background-opacity = 0.8\n")
 app = None
 try:
     gmux("edit", '{"op":"add_space","name":"Lab"}')

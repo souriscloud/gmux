@@ -3,6 +3,11 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.11
+
+- **⌘⏎ on a card goes there**, also while you are in the main window. Until now the terminal below got it and made gmux full screen. Without a card it still does that, as in Ghostty.
+- **Full screen is solid.** With a see-through background it turned grey, and blurred what was behind it all the while it grew. Now it has the plain colour of your theme, as Ghostty does it.
+
 ## 0.10.10
 
 - **No overlaps and holes in see-through terminals.** With a see-through background in Ghostty's settings, going back to a split after a few minutes showed two terminals through each other for a moment, and a new part beside another began as a hole in the window. Now the old picture stays until all of the new one is there, and a terminal that still loads has its background from the start.

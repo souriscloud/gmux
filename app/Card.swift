@@ -558,7 +558,7 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         // keyboard, which is what the first link is for; a click works anyway.
         let near = holds || c.holder is Frame
         func link(_ k: String, _ t: String, _ f: @escaping () -> Void) {
-            links.addArrangedSubview(Link("\(k) \(t)", pale: !near, f))
+            links.addArrangedSubview(Link("\(k) \(t)", pale: !near && !(k.hasSuffix("⏎") && works("\r")), f))
         }
         func sign(_ k: String) -> String { talk || !holds && near || k == "⏎" ? "⌘\(k)" : k }
         if talk { placeholder(holds || key.isEmpty ? "Your answer, ⏎ sends it" : "Your answer  ·  \(key) to write") }
@@ -763,11 +763,12 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// Whether this shortcut is for the card now. With the keyboard all are.
     /// Without it: over another pop-up too, as the one that came last. The main
-    /// window keeps its own, and gives up only what means nothing there.
+    /// window keeps its own, and gives up only what means nothing there, and ⌘⏎,
+    /// which Ghostty would make full screen of.
     private func works(_ k: String) -> Bool {
         guard k != "y" || ask?.kind == "asks" && Card.yes(ask?.what ?? "") else { return false }
         guard k != "d" || ask?.talk ?? false else { return false }
-        return holds || c.holder is Frame || (k == "y" && c.holder === c.window)
+        return holds || c.holder is Frame || (["y", "\r"].contains(k) && c.holder === c.window)
     }
 
     /// A key on its way to another window of gmux. Only shortcuts: what is
@@ -780,7 +781,12 @@ final class Card: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         guard panel.isVisible, !holds, e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
               ["\r", "w", ".", "t", "n", "y", "d"].contains(k), works(k) else { return false }
         // It was on its way before anyone could see the card.
-        guard CACurrentMediaTime() - came > Card.guardTime else { return false }
+        guard CACurrentMediaTime() - came > Card.guardTime else {
+            // Or meant for the card, by someone quick: nobody wants full screen then.
+            guard k == "\r", c.holder === c.window else { return false }
+            took = e.keyCode
+            return true
+        }
         took = e.keyCode
         command(k)
         return true

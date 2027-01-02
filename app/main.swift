@@ -170,7 +170,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             window.orderBack(nil)       // tests must not take the keyboard
         }
-        if !window.isOpaque { ghostty_set_window_background_blur(Ghostty.shared.app, Unmanaged.passUnretained(window).toOpaque()) }
 
         folders.refresh()
         service.onWorld = { [weak self] in self?.update($0) }
@@ -184,17 +183,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// See-through, if the person's Ghostty is.
     private func glaze() {
-        let clear = Ghostty.shared.background.alphaComponent < 1
-        guard clear == window.isOpaque else { return }
+        let b = Ghostty.shared.background, clear = b.alphaComponent < 1 && !full
         window.isOpaque = !clear
-        window.backgroundColor = clear ? .white.withAlphaComponent(0.001) : .windowBackgroundColor
+        window.backgroundColor = clear ? .white.withAlphaComponent(0.001) : b.withAlphaComponent(1)
+        if clear { ghostty_set_window_background_blur(Ghostty.shared.app, Unmanaged.passUnretained(window).toOpaque()) }
     }
+
+    /// In full screen nothing is behind the window but grey, and while it grows
+    /// the blur would be made anew for every picture.
+    private var full = false { didSet { if full != oldValue { glaze() } } }
+    func windowWillEnterFullScreen(_: Notification) { full = true }
+    func windowDidFailToEnterFullScreen(_: NSWindow) { full = false }
+    func windowDidExitFullScreen(_: Notification) { full = false }
 
     /// Their Ghostty settings, read again.
     @objc func reloadGhostty() {
         let wrong = Ghostty.shared.reload()
         glaze()
-        if !window.isOpaque { ghostty_set_window_background_blur(Ghostty.shared.app, Unmanaged.passUnretained(window).toOpaque()) }
         header.wash.recolour()
         stage.recolour()
         for p in [peek, quick] as [Frame] { p.recolour() }

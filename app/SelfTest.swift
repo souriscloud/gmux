@@ -521,7 +521,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
             if self.posedHolder === self.quick { _ = self.quick.performKeyEquivalent(with: e) }
             return false
         }
-        var pressed: [Bool] = []
+        var pressed: [Bool] = [], seenKeys = ""
         func fresh(_ s: String, _ t: String, _ then: @escaping () -> Void) { self.card.close(); reset(); says(s, t); func when(_ k: Int) { if self.card.isVisible { self.card.old(); then() } else if k > 0 { soon(0.01) { when(k - 1) } } }; soon(0.5) { when(400) } }
         check("quick terminal open", "true", { Service.edit("set", ["id": self.world.layout.tab(with: n("two"))!.id, "private": false]); self.select(session: n("notes")); self.quick.toggle() }, { [self] in String(quick.isVisible && quick.session != nil) })
         check("a card beside it, not over it", "one asks false", { self.posedHolder = self.quick; fresh("one", "This part is ready as well. Shall I push it now?") {} }, { [self] in "\(card()) \(self.card.place.intersects(quick.frame))" })
@@ -533,6 +533,23 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
         check("the keyboard goes back to where it was", "true", { self.card.pretend(from: self.quick); self.card.putAway() }, { [self] in String(given === quick) })
         check("⌥⌘⏎ does not keep it as a tab", "true", stay: 1, { _ = press("\r", [.command, .option]) }, { [self] in String(quick.isVisible && quick.session != nil) })
         check("over the main window ⌘T and ⌘D stay its own", "false false true true", { self.quick.leave(); self.posedHolder = self.window; fresh("one", "The last part is ready by now. Shall I push it?") { pressed = [press("t"), press("d"), self.card.offers.contains(" then|⌘T terminal|") && self.card.offers.hasSuffix("|⌘⏎ go there|⌘D seen|esc later") && self.card.fits, press("y")] } }, { pressed.map(String.init).joined(separator: " ") })
+        check("over the main window ⌘⏎ goes there, and too early it does nothing", "true one asks true none one", {
+            self.select(session: n("notes")); self.posedHolder = self.window; self.card.close(); reset(); says("one", "That was really the last part. Shall I push it?")
+            func when(_ k: Int) {
+                guard self.card.isVisible else { return k > 0 ? soon(0.02) { when(k - 1) } : () }
+                seenKeys = "\(press("\r")) \(card())"
+                self.card.old()
+                seenKeys += " \(press("\r"))"
+            }
+            seenKeys = ""; soon(0.5) { when(200) }
+        }, { [self] in "\(seenKeys) \(card()) \(focused.flatMap(session)?.name ?? "")" })
+        check("full screen has nothing to see through", "false true false", stay: 1.5, {
+            self.select(session: n("notes"))        // a while before it asks again: what was just read brings no card
+            func clear() -> String { String(self.window.isOpaque) }
+            let note = Notification(name: NSWindow.willEnterFullScreenNotification), was = clear()
+            (self as NSWindowDelegate).windowWillEnterFullScreen?(note); let full = clear()
+            (self as NSWindowDelegate).windowDidExitFullScreen?(note); seenKeys = "\(was) \(full) \(clear())"
+        }, { seenKeys })
         check("over another app none, but they are there to be read", "false true", { self.posedHolder = self.peek; self.posedHolder = nil; fresh("one", "The very last part is ready. Shall I push it?") { pressed = [press("y"), self.card.offers.contains(" then|⌘T terminal|") && self.card.offers.hasSuffix("|⌘⏎ go there|⌘D seen|esc later") && self.card.fits] } }, { pressed.map(String.init).joined(separator: " ") })
         check("tidy", "none", { self.card.close(); reset(); for x in self.world.layout.spaces.first(where: \.isQuick)?.sessions ?? [] { Service.run(["kill", String(x)]) } }, card)
         // Marked, and it stays until they come back.
