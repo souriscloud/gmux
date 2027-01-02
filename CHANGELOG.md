@@ -3,6 +3,11 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.10
+
+- **No overlaps and holes in see-through terminals.** With a see-through background in Ghostty's settings, going back to a split after a few minutes showed two terminals through each other for a moment, and a new part beside another began as a hole in the window. Now the old picture stays until all of the new one is there, and a terminal that still loads has its background from the start.
+- **The line between the parts of a split** has the background of the terminals too; it was a slit one could look through.
+
 ## 0.10.9
 
 - **Stopped is stopped.** Who quit gmux completely, or stopped its service, within half a second of an update of the service, got the service back with all sessions. Now it stays away until you open gmux again.

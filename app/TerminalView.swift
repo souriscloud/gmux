@@ -11,7 +11,13 @@ final class TerminalView: NSView, NSTextInputClient {
     var onFocus: () -> Void = {}
     /// Called once, when there is something to see.
     var onReady: (() -> Void)?
-    var shown = false
+    var onShown: (() -> Void)?
+    /// It has a picture.
+    var shown = false {
+        didSet {
+            if shown, !oldValue { onShown?() }
+        }
+    }
     private var marked = NSMutableAttributedString()
     /// Text the input method produced during the key event being handled.
     private var typed: [String]?
@@ -59,6 +65,7 @@ final class TerminalView: NSView, NSTextInputClient {
     func ready() {
         // The picture is drawn on the next frame.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            self?.shown = true
             self?.onReady?()
             self?.onReady = nil
         }

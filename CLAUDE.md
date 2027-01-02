@@ -50,6 +50,7 @@ tests/reply.py [names]           # answers to last words, reopen, fork, tasks, w
 tests/limits.py [names]          # usage limits, the list of all, who asks 1Password
 tests/overview.py gmux.app [-v] [folder]   # both in the app, with pictures
 tests/cards.py gmux.app [-v]     # cards that come by themselves, their keys, links, text size
+tests/glass.py gmux.app [-v]     # see-through terminals: no overlaps, no holes; shows through see-through windows
 tests/health.py [gmux.app]       # the record of what gmux costs
 tests/focus.py gmux.app          # real key presses over everything, on a Mac nobody uses
 tests/bench.py folder            # next to other terminals; opens windows, so on a Mac nobody uses

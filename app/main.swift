@@ -503,6 +503,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.setActivationPolicy(.regular)
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
+        } else if !window.isVisible {
+            window.orderBack(nil)
         }
         if let id { select(session: id) } else if tab == nil { update(world) }
     }

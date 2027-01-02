@@ -20,7 +20,7 @@ run careful python3 tests/careful.py
 wait; show ${RUST:+unit} walk check restart refresh careful
 # Alone: macOS runs short of terminals for everybody while it opens hundreds a second.
 run stress python3 tests/e2e.py stress; wait; show stress
-run control python3 tests/control.py "$APP"; run ssh python3 tests/ssh.py "$APP"; run ask python3 tests/ask.py "$APP"; run reply python3 tests/reply.py; for t in claude codex overview unlock; do run limits-$t python3 tests/limits.py $t; done; run overview python3 tests/overview.py "$APP"; run cards python3 tests/cards.py "$APP"; run health python3 tests/health.py "$APP"; run keep python3 tests/keep.py; run quit bash tests/quit.sh "$APP"; run install bash tests/install.sh "$APP"; wait; show control ssh ask reply limits-{claude,codex,overview,unlock} overview cards health keep quit install
+run control python3 tests/control.py "$APP"; run ssh python3 tests/ssh.py "$APP"; run ask python3 tests/ask.py "$APP"; run reply python3 tests/reply.py; for t in claude codex overview unlock; do run limits-$t python3 tests/limits.py $t; done; run overview python3 tests/overview.py "$APP"; run cards python3 tests/cards.py "$APP"; run glass python3 tests/glass.py "$APP"; run health python3 tests/health.py "$APP"; run keep python3 tests/keep.py; run quit bash tests/quit.sh "$APP"; run install bash tests/install.sh "$APP"; wait; show control ssh ask reply limits-{claude,codex,overview,unlock} overview cards glass health keep quit install
 export ROUNDS=${ROUNDS:-6} SECS=${SECS:-4}
 run stall python3 tests/stall.py; run soak python3 tests/soak.py
 wait; show stall soak

@@ -157,13 +157,13 @@ final class Stage: NSView {
         if moved || ids.count < 2 { zoomed = false }
         turn += 1
         let now = turn
-        let wasEmpty = !panes.contains { !$0.isHidden && $0.alphaValue == 1 }
+        let before = panes.filter { !$0.isHidden && $0.alphaValue == 1 }
         window?.layoutIfNeeded()
         for id in ids where pane(id) == nil && !elsewhere().contains(id) {
             var size = bounds.size
             item?.root?.rects(bounds, gap: 1, { if $0 == id { size = $1.size } })
             let p = Pane(id, scale: window?.backingScaleFactor ?? 2, size: size)
-            p.alphaValue = wasEmpty ? 1 : 0
+            p.alphaValue = 0
             p.term.locked = locked
             p.term.onClose = { [weak self, weak p] in
                 // The connector ended: the session did, or another window took it.
@@ -202,7 +202,6 @@ final class Stage: NSView {
                 let on = self.tab?.sessions.contains(p.session) ?? false
                 if on {
                     p.alphaValue = 1
-                    p.term.shown = true
                 } else {
                     if !p.isHidden || p.left == 0 { p.left = CACurrentMediaTime() }
                     p.isHidden = true
@@ -211,14 +210,13 @@ final class Stage: NSView {
             }
             self.tidy()
         }
-        if late.isEmpty || wasEmpty {
+        if late.isEmpty || before.isEmpty || before.contains(where: { ids.contains($0.session) }) {
             reveal()
         } else {
-            // The old picture stays until the new one is there: no flash.
-            late.forEach { p in p.term.onReady = { [weak p] in
-                p?.term.shown = true
-                if late.allSatisfy(\.term.shown) { reveal() }
-            } }
+            // The old picture stays until the new one is there, all of it: one
+            // see-through terminal over another is neither.
+            visible.forEach { $0.alphaValue = 0 }
+            late.forEach { $0.term.onReady = { if late.allSatisfy(\.term.shown) { reveal() } } }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: reveal)
         }
         while panes.count > max(keep, ids.count) { drop(panes.last!) }
@@ -251,7 +249,11 @@ final class Stage: NSView {
     }
 
     func recolour() {
-        for p in panes where p.split { p.bar.set(focused: p.session == focused, tint: tint, zoomed: zoomed) }
+        lines.forEach { $0.needsDisplay = true }
+        for p in panes {
+            p.recolour()
+            if p.split { p.bar.set(focused: p.session == focused, tint: tint, zoomed: zoomed) }
+        }
     }
 
     func focus(_ session: Int) { if !locked, !away, let p = pane(session) { window?.makeFirstResponder(p.term) } }
@@ -350,8 +352,12 @@ final class Line: NSView {
     var onTwice: () -> Void = {}
 
     override func draw(_: NSRect) {
-        NSColor.white.withAlphaComponent(0.16).setFill()
-        (down ? NSRect(x: 0, y: 3, width: bounds.width, height: 1) : NSRect(x: 3, y: 0, width: 1, height: bounds.height)).fill()
+        let r = down ? NSRect(x: 0, y: 3, width: bounds.width, height: 1) : NSRect(x: 3, y: 0, width: 1, height: bounds.height)
+        // No terminal is behind it, only what is behind the window.
+        for c in [Ghostty.shared.background, .white.withAlphaComponent(0.16)] {
+            c.setFill()
+            r.fill(using: .sourceOver)
+        }
     }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: down ? .resizeUpDown : .resizeLeftRight) }
@@ -373,6 +379,9 @@ final class Pane: NSView {
     }()
     var onBar: (PaneBar) -> Void = { _ in }
     private var made = false
+    /// In place of a terminal that has no picture yet: otherwise one looks
+    /// through a hole in the window.
+    private var fill: NSView? = NSView()
     /// When it was last in view.
     var left = 0.0
     var split = false { didSet { if split != oldValue { place() } } }
@@ -381,9 +390,22 @@ final class Pane: NSView {
         self.session = session
         term = TerminalView(session: session, scale: scale, size: size)
         super.init(frame: NSRect(origin: .zero, size: size))
+        fill?.wantsLayer = true
+        recolour()
+        fill.map(addSubview)
         addSubview(term)
+        term.alphaValue = 0
+        term.onShown = { [weak self] in
+            self?.term.alphaValue = 1
+            self?.fill?.removeFromSuperview()
+            self?.fill = nil
+        }
+        // One that never says it is ready may have something to say.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak term] in term?.shown = true }
         place()
     }
+
+    func recolour() { fill?.layer?.backgroundColor = Ghostty.shared.background.cgColor }
 
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
@@ -397,6 +419,7 @@ final class Pane: NSView {
         let h: CGFloat = split ? 26 : 0
         if split || made { bar.isHidden = !split; bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 26); made = true }
         term.frame = NSRect(x: 0, y: h, width: bounds.width, height: max(bounds.height - h, 1))
+        fill?.frame = term.frame
     }
 }
 
