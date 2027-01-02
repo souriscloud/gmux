@@ -88,7 +88,8 @@ def update():
     new("many", "-c", f"read go; seq -f 'tick %.0f' 1 {n}; read x; echo said $x; sleep 99"); new("asks", "-c", ASKS); new("sh", "-i")
     new("full", "-c", r"seq 1 3000; printf '\033[?1049h\033[5;5Hfull \033[31mscreen'; read x; printf '\033[?1049l'; echo below; sleep 99")
     gmux("send", "sh", "seq 1 9000; A=kept")
-    wait(lambda: "9000" in gmux("text", "sh") and "screen" in gmux("text", "full") and ls()["asks"]["state"] == "approval", ls)
+    # The line it was asked with has that number too; and after the last one comes its prompt.
+    wait(lambda: gmux("text", "sh").partition("\n9000\n")[2].strip() and "screen" in gmux("text", "full") and ls()["asks"]["state"] == "approval", ls)
     w = Window([BIN, "attach", "many"])
     gmux("send", "many", "go")
     w.until(b"tick 100\r\n")
@@ -113,7 +114,7 @@ def update():
     after = ls()
     assert {k: v["pid"] for k, v in after.items()} == {k: v["pid"] for k, v in before.items()}, (before, after)
     assert after["asks"]["state"] == "approval" and after["asks"]["since"] == before["asks"]["since"]
-    for k, t in texts.items(): assert gmux("text", k) == t, k
+    for k, t in texts.items(): assert gmux("text", k) == t, (k, t[-200:], gmux("text", k)[-200:])
     wait(lambda: "said typed" in gmux("text", "many"), lambda: "typed text lost: " + gmux("text", "many")[-200:])
     assert said.wait(20)
     t = ticks(gmux("text", "many").encode() + b"\n")

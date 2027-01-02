@@ -28,6 +28,8 @@ LOOK
                                    context, limits, what runs
   gmux get <session> [field]       one of them, or one field of it
   gmux spaces --json               spaces, groups, tabs, splits and options, with their ids
+  gmux overview                    all but the private ones, as JSON, with the gist of what
+                                   each said last; limited: when its usage limit resets
   gmux text <session> [--last N]   everything it has written, or the last lines
   gmux screen <session> [--json|--ansi]
                                    what is on its screen now; JSON has cursor and size,
@@ -84,7 +86,7 @@ THE WINDOW   (the app has to run: gmux app open)
                                    palette, dialog, update
   gmux app select <session>        gmux app space <id or name>
   gmux app show [session]          brings it to the front; hide closes the window
-  gmux app frame <x> <y> <w> <h>   gmux app sidebar|zoom|fullscreen [on|off]
+  gmux app frame <x> <y> <w> <h>   gmux app sidebar|overview|zoom|fullscreen [on|off]
   gmux app commands [page…]        everything in ⌘K right now, or in one of its pages
   gmux app run <command> [choice…] does it: gmux app run \"Split Right\"
                                    gmux app run Settings… Scrollback 100000

@@ -247,6 +247,24 @@ pub fn adjusted(options: &[String], p: &Past, m: &Meter) -> Option<Vec<String>> 
     Some(out)
 }
 
+/// The end of a screen, where Claude says what it waits for.
+fn foot(screen: &str) -> String {
+    let all: Vec<&str> = screen.trim_end().lines().filter(|l| !l.trim().is_empty()).collect();
+    all[all.len().saturating_sub(12)..].join("\n").to_lowercase()
+}
+
+/// It waits for its usage limit and goes on by itself.
+pub fn waits(screen: &str) -> bool {
+    let f = foot(screen);
+    ["continuing automatically", "continuing shortly", "set to continue automatically"].iter().any(|w| f.contains(w)) && !f.contains("automatic continue")
+}
+
+/// It would have gone on, but the Mac slept: now it waits for a person.
+pub fn slept(screen: &str) -> bool {
+    let f = foot(screen);
+    f.contains("usage limit has reset") && !f.contains("automatic continue")
+}
+
 /// Whether the field to write in is empty; none if there is no such field.
 pub fn field_empty(screen: &str) -> Option<bool> {
     let all: Vec<&str> = screen.trim_end().lines().collect();
@@ -334,6 +352,19 @@ pub fn note(homes: &agents::Homes, pid: i32) -> Option<Note> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_for_its_limit() {
+        let s = |l: &str| format!("⏺ Half of it\n\n{l}\n\n────\n❯ \n────\n  ~/shop");
+        let on = s("Usage limit reached · limit resets 3:45pm\n  Continuing automatically at 3:45pm · esc to cancel");
+        assert!(waits(&on) && !slept(&on));
+        let late = s("Your usage limit has reset\n  Press ⏎ to continue");
+        assert!(slept(&late) && !waits(&late));
+        for off in [s("Automatic continue cancelled · /rate-limit-options to wait again"), s("Your usage limit has reset\n  Automatic continue cancelled"), s("")] {
+            assert!(!waits(&off) && !slept(&off));
+        }
+    }
+
 
     #[test]
     fn typed_by_itself() {

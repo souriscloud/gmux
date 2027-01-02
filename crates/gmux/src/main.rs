@@ -16,6 +16,7 @@ mod service;
 mod skill;
 mod ssh;
 mod status;
+mod unlock;
 mod vt;
 
 use proto::Request;
@@ -40,6 +41,8 @@ gmux key <session> [--force] <key>…         press keys: ctrl+c up enter shift+
 gmux ask <session>                          what its agent asks for, as JSON
 gmux answer <session> <id> <number> [text]  answer that, unless something else is asked by now
 gmux said <session>                         what its agent wrote last, if it waits, as JSON
+gmux overview                               every session with its state, its last words and
+                                            the limit it waits for, as JSON
 gmux reply <session> <id> <text>            answer that, unless it has gone on since
 gmux mark <session>                         calls for you again until you were there
 gmux ended                                  sessions that ended lately, as JSON
@@ -99,7 +102,7 @@ fn login(agent: &str, place: &layout::Place, options: &[String], words: &str) ->
 fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{m}\n\n{HELP}"));
     let first = args.next();
-    if ["text", "screen", "ask", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help", "said", "ended", "stats"].contains(&first.as_deref().unwrap_or("help")) {
+    if ["text", "screen", "ask", "ls", "get", "self", "find", "watch", "events", "option", "dirs", "spaces", "refresh", "help", "said", "ended", "stats", "overview"].contains(&first.as_deref().unwrap_or("help")) {
         // `gmux text 3 | head` ends quietly, as everywhere.
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
@@ -262,6 +265,7 @@ fn run(mut args: std::vec::IntoIter<String>) -> io::Result<i32> {
                 None => return Err(io::Error::other("it does not wait with a message on its screen")),
             }
         }
+        Some("overview") => control::print(&client::ask(&Request::Overview)?.value.unwrap_or_default())?,
         Some("reply") => {
             let session = args.next().ok_or_else(|| bad("which session?"))?;
             let id = args.next().ok_or_else(|| bad("the reply to what? `gmux said` prints an id"))?;

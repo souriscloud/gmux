@@ -3,6 +3,13 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.8
+
+- **Overview.** ⇧⌘O, or its button at the top of the sidebar, shows every session of every space at once: who needs you, who works, who has finished, who waits for a usage limit, and the last words of each. Arrows and ⏎ go there, Space answers on a card, esc goes back. After a while away it also says what happened meanwhile. Private tabs show only their name.
+- **Who asks 1Password.** When an agent runs `op` or signs a commit with it, 1Password's window only names gmux. Now a note beside it says which session it is, what Claude says it does, and what is to be read. It can be switched off in the settings.
+- **Usage limits.** A session that stopped at its limit says so, and until when, instead of "Finished". Claude goes on by itself after that, but gmux could end its waiting by moving it to a new Claude version at that time; it no longer does.
+- **Go on after a usage limit**, in the settings and off at first, does the same for Codex, and for Claude if the Mac slept over the reset. It writes only into an empty field, once for each stop.
+
 ## 0.10.7
 
 - **Cards show their shortcuts again.** Since 0.10.6 they were gone unless the card had the keyboard or lay over the quick terminal. Now they are always there: *⌃⌥A then* T, N, ⌘⏎, esc, a little paler while another window has the keyboard.

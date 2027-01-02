@@ -48,8 +48,8 @@ impl<T> Guard<T> for Mutex<T> {
     }
 }
 
-struct Session {
-    id: u32,
+pub struct Session {
+    pub id: u32,
     name: Mutex<String>,
     /// Where its program is now.
     cwd: Mutex<String>,
@@ -59,7 +59,7 @@ struct Session {
     size: Mutex<Size>,
     /// Counts its changes.
     sizes: AtomicU64,
-    pid: AtomicI32,
+    pub pid: AtomicI32,
     pty: File,
     flags: Arc<Flags>,
     screen: Mutex<Screen>,
@@ -91,6 +91,10 @@ struct Session {
     /// Its last words are a question; and since when it waits with them.
     asks: AtomicBool,
     heard: AtomicU64,
+    /// The usage limit it stopped at.
+    cut: Mutex<Cut>,
+    /// What in it asks 1Password, and what for; see `unlock.rs`.
+    pub wants: Mutex<(String, String)>,
     hold: bool,
     /// Of the agent, for the next start.
     options: Mutex<Vec<String>>,
@@ -110,6 +114,15 @@ struct Session {
     noted: Mutex<String>,
     /// After a crash: what is above the screen is not ours to show.
     patched: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Cut {
+    /// As `Info::limited`.
+    resets: u64,
+    /// When it was told to go on, and how often in a row.
+    told: u64,
+    times: u32,
 }
 
 /// All that another service needs to go on with a session whose program still
@@ -214,12 +227,12 @@ struct Front {
     asked: Option<Instant>,
 }
 
-struct State {
+pub struct State {
     next: u32,
-    sessions: BTreeMap<u32, Arc<Session>>,
+    pub sessions: BTreeMap<u32, Arc<Session>>,
     watchers: Vec<Arc<Watcher>>,
     last: Option<World>,
-    layout: Layout,
+    pub layout: Layout,
     /// By agent and account.
     limits: BTreeMap<(String, PathBuf), Vec<Limit>>,
     problems: Vec<String>,
@@ -247,7 +260,7 @@ struct Ended {
 
 const ENDED: usize = 20;
 
-fn state() -> MutexGuard<'static, State> {
+pub fn state() -> MutexGuard<'static, State> {
     static S: OnceLock<Mutex<State>> = OnceLock::new();
     let new = || {
         Mutex::new(State {
@@ -502,7 +515,7 @@ fn then_shell(command: &mut Vec<String>) {
 }
 
 /// What a process was started with.
-fn arguments(pid: i32) -> Option<Vec<String>> {
+pub fn arguments(pid: i32) -> Option<Vec<String>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut buf = vec![0u8; 256 << 10];
     let mut len = buf.len();
@@ -624,6 +637,7 @@ impl Session {
         let meter = self.meter.get();
         let (branch, changes) = self.git.get();
         let running = if front.is_empty() { self.program.clone() } else { front };
+        let wants = self.wants.get();
         Info {
             id: self.id,
             name: self.name.get(),
@@ -641,6 +655,9 @@ impl Session {
             state: now.state.name().into(),
             asks: self.asks.load(Relaxed) && matches!(now.state, Doing::Idle | Doing::Done),
             marked,
+            limited: if matches!(now.state, Doing::Working) { 0 } else { self.cut.guard().resets },
+            unlock: wants.0,
+            purpose: wants.1,
             message: now.message,
             progress: now.progress,
             since,
@@ -768,6 +785,8 @@ impl Session {
         if now.state != s.now.state {
             if now.state == Doing::Working {
                 self.asks.store(false, Relaxed);
+                self.cut.guard().resets = 0;
+                crate::unlock::watch();
                 // It can stop again within the same second.
                 self.heard.store(u64::MAX, Relaxed);
                 let mut w = self.wrote.guard();
@@ -1497,16 +1516,86 @@ impl Session {
         if !matches!(i.state.as_str(), "idle" | "done") || i.secret || self.flags.still.load(Relaxed) {
             return None;
         }
-        let (id, path) = self.conversation.get();
-        let file = match i.agent.as_str() {
-            _ if id.is_empty() => return None,
-            "claude" => fresh::transcript(&self.homes.claude, &id)?,
-            "codex" => path,
-            _ => return None,
-        };
+        let file = self.transcript(&i.agent)?;
         let said = crate::said::read(&file, &i.agent)?;
         let screen = self.screen.guard().vt.screen();
         crate::said::shown(&said.text, &screen).then_some(said)
+    }
+
+    fn transcript(&self, agent: &str) -> Option<PathBuf> {
+        let (id, path) = self.conversation.get();
+        match agent {
+            _ if id.is_empty() => None,
+            "claude" => fresh::transcript(&self.homes.claude, &id),
+            "codex" => Some(path),
+            _ => None,
+        }
+    }
+
+    pub fn works(&self) -> bool {
+        !self.over.load(Relaxed) && self.face.get().now.state == Doing::Working
+    }
+
+    /// What its agent said about what it does right now.
+    pub fn purpose(&self) -> String {
+        let i = self.info();
+        self.transcript(&i.agent).filter(|_| i.agent == "claude").and_then(|f| crate::said::purpose(&f)).unwrap_or_default()
+    }
+
+    /// In a few words, for a list of all: what it said last, if that is what
+    /// its screen shows.
+    fn gist(&self) -> String {
+        let i = self.info();
+        // Cut off, it has no last words, only the latest.
+        if i.state != "working" && i.limited == 0 {
+            return self.said().map(|s| crate::said::gist(&s.text, s.asks)).unwrap_or_default();
+        }
+        let Some(t) = self.transcript(&i.agent).and_then(|f| crate::said::latest(&f, &i.agent)) else { return String::new() };
+        let screen = self.screen.guard().vt.screen();
+        if crate::said::shown(&t, &screen) { crate::said::gist(&t, false) } else { String::new() }
+    }
+
+    /// When the usage limit resets that it stopped at, 1 if nobody knows.
+    fn cut_off(&self) -> Option<u64> {
+        let i = self.info();
+        let key = (i.agent.clone(), self.account(&i.agent));
+        // All that are used up have to reset.
+        let resets = state().limits.get(&key).and_then(|a| a.iter().filter(|l| l.used >= 100 && l.resets > i.since.saturating_sub(60)).map(|l| l.resets).max());
+        let yes = match i.agent.as_str() {
+            "claude" => crate::said::limited(&self.transcript("claude")?),
+            "codex" => crate::said::limited_codex(&self.screen.guard().vt.screen(), resets.is_some()),
+            _ => false,
+        };
+        yes.then(|| resets.unwrap_or(1))
+    }
+
+    /// Tells it to go on once its limit has reset. Claude does that itself; it
+    /// only waits for a person if the Mac slept meanwhile, and says so. Who
+    /// called that off there has called it off here.
+    fn go_on(&self, now: u64) -> bool {
+        let (i, cut) = (self.info(), *self.cut.guard());
+        if i.limited < 2 || now < i.limited + grace() || now > i.limited + DAY || i.limited > i.since + DAY || i.secret || !matches!(i.state.as_str(), "idle" | "done") {
+            return false;
+        }
+        if cut.told + DAY > now && cut.times >= 3 {
+            return false;
+        }
+        let (screen, field) = { let x = self.screen.guard(); (x.vt.screen(), fresh::field_free(&x.vt.colored())) };
+        if field != Some(true) || (i.agent == "claude" && !fresh::slept(&screen)) || self.cut_off().is_none() {
+            return false;
+        }
+        {
+            let mut c = self.cut.guard();
+            c.times = if c.told + DAY > now { c.times + 1 } else { 1 };
+            c.told = now;
+            // Once for each time it was stopped.
+            c.resets = 1;
+        }
+        let ok = send(self, AFTER_LIMIT, true, false, None).is_ok();
+        if !ok {
+            *self.cut.guard() = cut;
+        }
+        ok
     }
 
     /// Whether it stopped with a question; looked up once each time it stops.
@@ -1519,6 +1608,13 @@ impl Session {
         thread(move || {
             // Its file can come a moment after its words.
             for _ in 0..8 {
+                if let Some(t) = s.cut_off() {
+                    if s.face.get().since == since {
+                        s.cut.guard().resets = t;
+                        announce();
+                    }
+                    return;
+                }
                 if let Some(said) = s.said() {
                     if s.face.get().since == since && s.asks.swap(said.asks, Relaxed) != said.asks {
                         announce();
@@ -1569,6 +1665,10 @@ impl Session {
             return not("it was in use a moment ago");
         }
         let screen = self.screen.guard().vt.screen();
+        // Claude goes on by itself after that, but not if it was started anew.
+        if fresh::waits(&screen) || (now < i.since + DAY && self.cut_off().is_some_and(|t| t < 2 || now < t + 3600)) {
+            return not("it waits for its usage limit");
+        }
         match fresh::field_empty(&screen) {
             None => return not("a menu is open in it"),
             Some(false) if self.wrote.guard().1 != Draft::None => return not("something is written in it but not sent"),
@@ -1696,6 +1796,23 @@ impl Session {
     }
 }
 
+const DAY: u64 = 86_400;
+const AFTER_LIMIT: &str = "The usage limit has reset. Check what is already done, then continue where you left off.";
+
+/// Seconds after a limit has reset; Claude goes on first, and clocks differ.
+fn grace() -> u64 {
+    std::env::var("GMUX_GRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(120)
+}
+
+fn after_limits() {
+    if !state().layout.on("after_limit") {
+        return;
+    }
+    let all: Vec<_> = state().sessions.values().cloned().collect();
+    // A few each minute, not all in the same second.
+    for _ in all.iter().filter(|s| s.go_on(fresh::now())).take(3) {}
+}
+
 /// Our own settings file is given anew each time.
 fn without_ours(mut o: Vec<String>) -> Vec<String> {
     while let Some(i) = o.windows(2).position(|w| w[0] == "--settings" && w[1].ends_with("/claude-settings.json")) {
@@ -1743,7 +1860,7 @@ fn split_title(raw: &str) -> (&str, bool) {
     }
 }
 
-fn announce() {
+pub fn announce() {
     // One at a time, or an older list could arrive last.
     static ORDER: Mutex<()> = Mutex::new(());
     let _order = ORDER.guard();
@@ -1987,6 +2104,8 @@ fn session(id: u32, h: Held, pty: File, pid: i32, flags: Arc<Flags>, vt: Termina
         replied: Mutex::default(),
         asks: AtomicBool::new(false),
         heard: AtomicU64::new(u64::MAX),
+        cut: Mutex::default(),
+        wants: Mutex::default(),
         hold: h.hold,
         options: Mutex::new(h.options),
         partial: AtomicBool::new(h.partial),
@@ -2320,6 +2439,14 @@ fn answer(req: Request, from: Option<u32>) -> Result<Reply, String> {
             Reply::default()
         }
         Request::Said { session } => Reply { value: find(&session)?.said().map(|a| serde_json::json!(a)), ..Default::default() },
+        Request::Overview => {
+            let (all, l) = { let st = state(); (st.sessions.values().cloned().collect::<Vec<_>>(), st.layout.clone()) };
+            let all: Vec<_> = all.iter().filter(|s| !l.is_private(s.id)).map(|s| {
+                let i = s.info();
+                serde_json::json!({ "id": i.id, "name": i.name, "state": i.state, "since": i.since, "asks": i.asks, "limited": i.limited, "text": s.gist() })
+            }).collect();
+            Reply { value: Some(all.into()), ..Default::default() }
+        }
         Request::Reply { session, id, text } => {
             let s = find(&session)?;
             let name = s.name.get();
@@ -2486,7 +2613,7 @@ fn serve_client(mut conn: UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-fn thread(f: impl FnOnce() + Send + 'static) {
+pub fn thread(f: impl FnOnce() + Send + 'static) {
     if let Err(e) = std::thread::Builder::new().stack_size(512 << 10).spawn(f) {
         { let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("gmux: cannot start a thread: {e}\n")); }
     }
@@ -2571,6 +2698,7 @@ pub fn run() -> io::Result<()> {
     restore();
     drop(hold);
     announce();
+    crate::unlock::watch();
     let (n, on) = { let st = state(); (st.sessions.len(), st.layout.on("stats")) };
     health::begin(on);
     health::log(&format!("service {} started, {n} sessions", env!("CARGO_PKG_VERSION")));
@@ -2581,6 +2709,7 @@ pub fn run() -> io::Result<()> {
         std::thread::sleep(Duration::from_secs_f64(health::every().min(60.0)));
         let (n, on) = { let st = state(); (st.sessions.len(), st.layout.on("stats")) };
         health::tick(n, on);
+        after_limits();
         if refreshed.elapsed() > Duration::from_secs(55) && state().layout.on("fresh") {
             refreshed = Instant::now();
             refresh(false);

@@ -52,7 +52,8 @@ extension Controller {
         }
         ended = nil
         let cut = world.sessions.filter { $0.message == Session.interrupted && $0.kind != .shell }
-        return [Command("bell.badge", "Next Waiting Here", "⇧⌘U", also: "attention approval jump") { self.nextHere() },
+        return [Command("square.grid.2x2", "Overview", "⇧⌘O", also: "all sessions dashboard everything status master") { self.toggleOverview() },
+         Command("bell.badge", "Next Waiting Here", "⇧⌘U", also: "attention approval jump") { self.nextHere() },
          Command("bell.and.waves.left.and.right", "Next Waiting in Another Space", "⌥⌘U", also: "attention approval jump elsewhere") { self.nextElsewhere() },
          Command("rectangle.on.rectangle", "Answer the Next One Here", "⌥⌘⏎", also: "approval question peek small window card reply") { self.answerNext() },
          Command("arrow.uturn.backward", "Reopen Ended Session", "⇧⌘T", also: "undo closed last restore back") { self.reopen() },
@@ -67,6 +68,7 @@ extension Controller {
     static let features: [(String, String, String)] = [
         ("resume", "Reopen sessions after a restart", "agents in their conversations, shells in their folders"),
         ("carry_on", "Continue interrupted work by itself", "tells agents that were cut off by a restart to go on"),
+        ("after_limit", "Go on after a usage limit", "tells Codex when its limit has reset, and Claude if the Mac slept; otherwise Claude does it itself"),
         ("fresh", "Update Claude in the background", "sessions that wait get the new version, in their conversation"),
         ("agents_end", stopping, "all sessions, gmux stop and restart, from inside a session; off: only you"),
         ("agents_answer", answering, "approvals, questions and passwords in other sessions; off: only you"),
@@ -74,6 +76,7 @@ extension Controller {
         ("notify", "Notifications", "while gmux is not in front"),
         ("cards", "Answer cards", "what an agent cannot go on without; off: a notification"),
         ("replies", "Reply cards", "when Claude or Codex stops with a question in its last words"),
+        ("unlock", "Who asks 1Password", "says next to its window which session it is, and what for"),
         ("git", "Branch and changed files", "in the title and in splits"),
         ("update", "Update by itself", "at once while the window is closed, otherwise when you say so"),
         ("stats", "Record of what gmux costs", "memory, processor, standstills; numbers only, only on this Mac; ⌘K: What gmux Costs"),

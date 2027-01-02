@@ -21,6 +21,9 @@ final class Stage: NSView {
     let search = SearchBar(), veil = Veil()
     var isLocked: (Item?) -> Bool = { _ in false }
     private(set) var locked = false
+    /// Something else is in front of the terminals: no key may reach them.
+    var away = false
+    func refocus() { if locked { window?.makeFirstResponder(veil) } else { window?.makeFirstResponder(current?.term) } }
     /// The part in use alone, the others behind it.
     var zoomed = false {
         didSet {
@@ -219,7 +222,7 @@ final class Stage: NSView {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: reveal)
         }
         while panes.count > max(keep, ids.count) { drop(panes.last!) }
-        if locked { window?.makeFirstResponder(veil) } else if moved || window?.firstResponder as? TerminalView !== current?.term { window?.makeFirstResponder(current?.term) }
+        if away {} else if locked { window?.makeFirstResponder(veil) } else if moved || window?.firstResponder as? TerminalView !== current?.term { window?.makeFirstResponder(current?.term) }
         mark()
     }
 
@@ -251,7 +254,7 @@ final class Stage: NSView {
         for p in panes where p.split { p.bar.set(focused: p.session == focused, tint: tint, zoomed: zoomed) }
     }
 
-    func focus(_ session: Int) { if !locked, let p = pane(session) { window?.makeFirstResponder(p.term) } }
+    func focus(_ session: Int) { if !locked, !away, let p = pane(session) { window?.makeFirstResponder(p.term) } }
 
     func drop(_ p: Pane) {
         if search.term === p.term { search.close() }

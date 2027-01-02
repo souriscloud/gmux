@@ -522,7 +522,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
             return false
         }
         var pressed: [Bool] = []
-        func fresh(_ s: String, _ t: String, _ then: @escaping () -> Void) { self.card.close(); reset(); says(s, t); func when(_ k: Int) { if self.card.isVisible { self.card.old(); then() } else if k > 0 { soon(0.2) { when(k - 1) } } }; soon(0.5) { when(20) } }
+        func fresh(_ s: String, _ t: String, _ then: @escaping () -> Void) { self.card.close(); reset(); says(s, t); func when(_ k: Int) { if self.card.isVisible { self.card.old(); then() } else if k > 0 { soon(0.01) { when(k - 1) } } }; soon(0.5) { when(400) } }
         check("quick terminal open", "true", { Service.edit("set", ["id": self.world.layout.tab(with: n("two"))!.id, "private": false]); self.select(session: n("notes")); self.quick.toggle() }, { [self] in String(quick.isVisible && quick.session != nil) })
         check("a card beside it, not over it", "one asks false", { self.posedHolder = self.quick; fresh("one", "This part is ready as well. Shall I push it now?") {} }, { [self] in "\(card()) \(self.card.place.intersects(quick.frame))" })
         check("it says which keys are its own", "true true", {}, { [self] in "\(self.card.offers.contains("⌘T terminal")) \(self.card.offers.contains("⌘⏎ go there"))" })
@@ -589,6 +589,76 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
                 print(got == want ? "ok " : "BAD", what.padding(toLength: 30, withPad: " ", startingAt: 0), got, got == want ? "" : "  wanted " + want)
                 fflush(stdout)
                 soon(0.05, go)
+            }
+            look()
+        }
+        go()
+    }
+
+    /// Everything at once, and who asks 1Password; see tests/overview.py.
+    func tryOverview() {
+        let home = ProcessInfo.processInfo.environment["GMUX_HOME"]!
+        var steps: [(String, String, () -> Void, () -> String)] = [], bad = 0
+        func check(_ what: String, _ want: String, _ f: @escaping () -> Void, _ see: @escaping () -> String) { steps.append((what, want, f, see)) }
+        func n(_ s: String) -> Int { world.sessions.first { $0.name == s }?.id ?? 0 }
+        func says(_ s: String) -> String { overview.said(n(s)) }
+        func name(_ id: Int?) -> String { id.flatMap { session($0)?.name } ?? "-" }
+        func key(_ c: UInt16) { if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: c) { window.sendEvent(e) } }
+        func here() -> String { window.firstResponder === overview ? "overview" : window.firstResponder is TerminalView ? "terminal" : "other" }
+        func shot(_ n: String, _ w: Int) { print("shot", n, w); fflush(stdout) }
+
+        check("closed at first", "false terminal", { self.window.setContentSize(NSSize(width: 1240, height: 800)); self.select(session: n("notes")) }, { [self] in "\(overview.isOpen) \(here())" })
+        check("its button opens it, and is lit", "true overview 8 true", { _ = self.sidebar.all.accessibilityPerformPress() }, { [self] in "\(overview.isOpen) \(here()) \(overview.order.count) \(sidebar.all.on)" })
+        check("by what they need", "Needs you, Needs you, Finished, Waiting for a usage limit, Working, Quiet", {}, { [self] in ["ship", "deploy", "guide", "api", "busy", "notes"].map { overview.part(n($0)) }.joined(separator: ", ") })
+        check("who waits for a yes is first", "deploy", {}, { [self] in name(overview.order.first) })
+        check("the question, not all of it", "true", {}, { String(says("ship").contains("|Shall I push it to the main branch?|")) })
+        check("the last words", "true", {}, { String(says("guide").contains("The guide is written and checked. It has nine pages")) })
+        check("what is asked", "true", {}, { String(says("deploy").contains("npm publish --access public")) })
+        check("until when", "true", {}, { String(says("api").contains("Usage limit until ") && says("api").contains("|Half of the rules are in place.|")) })
+        check("nothing of a private one", "secret|Private||", {}, { says("secret") })
+        check("how many", "true", {}, { [self] in String(overview.line.contains("2 need you  ·  1 works  ·  1 is finished  ·  1 waits for a limit  ·  3 are quiet")) })
+        check("a picture", "true", { shot("overview", self.window.windowNumber); DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.posed = true } }, { [self] in String(posed == true) })
+        check("nothing is seen behind it", "false false", {}, { [self] in "\(inView(n("notes"))) \(isSeen(n("notes")))" })
+        check("right", "ship", { key(124) }, { [self] in name(overview.chosen) })
+        check("down, and back", "api ship", { key(125) }, { [self] in let a = name(overview.chosen); if a == "api" { key(126) }; return "\(a) \(name(overview.chosen))" })
+        check("no key reaches the terminal", "overview", { key(0) }, here)
+        check("a menu command does nothing unseen", "8 true", { self.splitRight() }, { [self] in "\(world.sessions.count) \(overview.isOpen)" })
+        check("narrow", "true 8", { self.window.setContentSize(NSSize(width: 640, height: 480)) }, { [self] in "\(overview.isOpen) \(overview.order.count)" })
+        check("a picture of that", "true", { self.posed = nil; shot("narrow", self.window.windowNumber); DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.posed = true } }, { [self] in String(posed == true) })
+        check("esc, and the keyboard is back", "false terminal notes false", { key(53) }, { [self] in "\(overview.isOpen) \(here()) \(name(focused)) \(sidebar.all.on)" })
+        check("Return goes there", "false terminal ship", { self.window.setContentSize(NSSize(width: 1240, height: 800)); self.toggleOverview(); key(124); key(36) }, { [self] in "\(overview.isOpen) \(here()) \(name(focused))" })
+        check("into another space", "Lab deploy", { self.toggleOverview(); key(36) }, { [self] in "\(current?.name ?? "-") \(name(focused))" })
+        check("Space answers", "true guide true", { self.toggleOverview(); for _ in 0..<6 where name(self.overview.chosen) != "guide" { key(124) }; key(49) }, { [self] in "\(card.isVisible) \(name(card.session)) \(overview.isOpen)" })
+        check("who comes back sees what was", "true", { self.card.close(); self.overview.close(); let t = Date().timeIntervalSince1970; self.went(t - 8000); self.came(t); self.toggleOverview() }, { [self] in String(overview.line.contains("While you were away (2 h 13 min): 1 finished, 1 began to wait for you")) })
+        check("once, and not after a moment", "true false", { self.overview.close(); let t = Date().timeIntervalSince1970; self.went(t - 20); self.came(t); self.toggleOverview() }, { [self] in "\(overview.isOpen) \(overview.line.contains("away"))" })
+        check("closed again", "false", { self.overview.close() }, { [self] in String(overview.isOpen) })
+        check("nobody asks 1Password", "false", {}, { [self] in String(unlock.isVisible) })
+        check("now somebody does", "true “busy” asks 1Password|Deploy the release build|deploy.sh → op read op://Team/Api/key", {
+            self.unlock.posed = NSRect(x: 500, y: 300, width: 550, height: 221)
+            if let h = FileHandle(forWritingAtPath: home + "/.claude/projects/p/0a1b2c3d-0000-4000-8000-000000000006.jsonl") { h.seekToEndOfFile(); h.write(Data("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"x\",\"description\":\"Deploy the release build\"}}]}}\n".utf8)); try? h.close() }
+            try? "bash $HOME/deploy.sh 9".write(toFile: home + "/run.0a1b2c3d-0000-4000-8000-000000000006", atomically: true, encoding: .utf8)
+            Service.run(["send", String(n("busy")), "--force", "--no-enter", "x"])
+        }, { [self] in "\(unlock.isVisible) \(unlock.words)" })
+        check("a picture of it", "true", { self.posed = nil; shot("unlock", self.unlock.number); DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.posed = true } }, { [self] in String(posed == true) })
+        check("of a private one only who", "true “busy” asks 1Password", { Service.edit("set", ["id": self.world.layout.tab(with: n("busy"))!.id, "private": true]) }, { [self] in "\(unlock.isVisible) \(unlock.words)" })
+        check("over, and it is gone", "false", {}, { [self] in String(unlock.isVisible) })
+
+        var i = 0
+        func go() {
+            guard i < steps.count else {
+                print("overview: " + (bad == 0 ? "all \(steps.count) right" : "\(bad) wrong"))
+                return void(fflush(stdout))
+            }
+            let (what, want, act, see) = steps[i], t = CACurrentMediaTime()
+            i += 1
+            act()
+            func look() {
+                let got = see()
+                if got != want, CACurrentMediaTime() - t < 10 { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: look) }
+                if got != want { bad += 1 }
+                print(got == want ? "ok " : "BAD", what.padding(toLength: 36, withPad: " ", startingAt: 0), got, got == want ? "" : "  wanted " + want)
+                fflush(stdout)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: go)
             }
             look()
         }
@@ -780,7 +850,7 @@ check("scrollback", "10000", { self.palette.open(self.settingsPage(), over: self
     }
 
     func startTest() {
-        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "stall": (3, { Thread.sleep(forTimeInterval: 0.6) }), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "shots": (2, tryShots), "cards": (2.5, tryCards), "control": (2, tryControl), "keys": (2, typeKeys)]
+        let tests: [String: (Double, () -> Void)] = ["latency": (6, measure), "scroll": (6, measureScroll), "picker": (2, tryPicker), "walk": (2, tryWalk), "about": (2, tryAbout), "help": (2, tryHelp), "pop": (4, tryPop), "soak": (3, trySoak), "stall": (3, { Thread.sleep(forTimeInterval: 0.6) }), "header": (2, tryHeader), "update": (0.5, tryUpdate), "quit": (2, tryQuit), "peek": (2, tryPeek), "touch": (2, tryTouch), "shots": (2, tryShots), "cards": (2.5, tryCards), "overview": (2.5, tryOverview), "control": (2, tryControl), "keys": (2, typeKeys)]
         if let (wait, f) = Controller.test.flatMap({ tests[$0] }) { DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: f) }
     }
 

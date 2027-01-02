@@ -47,6 +47,8 @@ tests/install.sh gmux.app       # the disk image: installs, updates, ejects itse
 tests/control.py [gmux.app]     # everything by program; approvals stay with the person
 tests/walk.sh gmux.app          # the app walks through its features by itself
 tests/reply.py [names]           # answers to last words, reopen, fork, tasks, with made-up agents
+tests/limits.py [names]          # usage limits, the list of all, who asks 1Password
+tests/overview.py gmux.app [-v] [folder]   # both in the app, with pictures
 tests/cards.py gmux.app [-v]     # cards that come by themselves, their keys, links, text size
 tests/health.py [gmux.app]       # the record of what gmux costs
 tests/focus.py gmux.app          # real key presses over everything, on a Mac nobody uses
@@ -97,6 +99,8 @@ another service to take over.
 | `…/health.rs`, `app/Standstill.swift` | what gmux itself costs, day by day, and what happened to it |
 | `…/said.rs` | what Claude or Codex wrote last, and whether it asks |
 | `app/Links.swift` | what a click on a path or link opens; never a program |
+| `app/Overview.swift` | all sessions at once, by what they need |
+| `…/unlock.rs`, `app/Unlock.swift` | which session asks 1Password, and the note beside its window |
 | `app/Private.swift` | private tabs: what is hidden, the veil, Touch ID |
 | `app/Card.swift`, `Quick.swift` | answer card; quick terminal and the system-wide shortcuts |
 | `app/Peek.swift`, `Style.swift`, `MenuBar.swift` | small window and notifications, name and colour, menu bar |

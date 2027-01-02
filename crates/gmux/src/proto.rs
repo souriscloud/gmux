@@ -76,6 +76,9 @@ pub enum Request {
     /// What its agent wrote last, if it waits and that is on its screen, see
     /// `said.rs`.
     Said { session: String },
+    /// All sessions with what their agents wrote last, in short. Private ones
+    /// are not in it.
+    Overview,
     /// An answer to that, typed as `Send` does it. Refused if it has gone on
     /// since, or if something stands in its field already.
     Reply { session: String, id: String, text: String },
@@ -156,6 +159,16 @@ pub struct Info {
     /// The person wants to come back to it.
     #[serde(default)]
     pub marked: bool,
+    /// It stopped at a usage limit of its account: when that resets, in seconds
+    /// since 1970; 1 if that is not known, 0 if it did not.
+    #[serde(default)]
+    pub limited: u64,
+    /// What in it asks 1Password right now, such as `op read op://…`, and what
+    /// its agent said that is for.
+    #[serde(default)]
+    pub unlock: String,
+    #[serde(default)]
+    pub purpose: String,
     /// The program's own words for it.
     #[serde(default)]
     pub message: String,

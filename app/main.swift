@@ -32,6 +32,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) lazy var card = Card(self)
     private(set) lazy var quick = Quick(self)
     let keys = Hotkeys()
+    private(set) lazy var overview = Overview(self)
+    let unlock = Unlock()
     /// Shown in a window of their own.
     var outside: [Int] { [peek.session, quick.session].compactMap { $0 } }
     let notifier = Notifier()
@@ -148,6 +150,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let strip = header.wash
         strip.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(strip)
+        overview.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(overview)
+        NSLayoutConstraint.activate([overview.topAnchor.constraint(equalTo: stage.topAnchor), overview.bottomAnchor.constraint(equalTo: stage.bottomAnchor), overview.leadingAnchor.constraint(equalTo: stage.leadingAnchor), overview.trailingAnchor.constraint(equalTo: stage.trailingAnchor)])
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: host.topAnchor), strip.bottomAnchor.constraint(equalTo: stage.topAnchor),
             strip.leadingAnchor.constraint(equalTo: stage.leadingAnchor), strip.trailingAnchor.constraint(equalTo: host.trailingAnchor),
@@ -271,6 +276,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             world = veiled(raw)
         }
         if asked {
+            overview.close()
             moves += 1
             card.arrived(t?.sessions ?? [])
         }
@@ -337,6 +343,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guardTyping()
         header.set(headline(), s, world.layout)
         palette.renew()
+        overview.update()
+        unlock.update(world.sessions.map { isPrivate($0.id) ? $0.veiled : $0 }, tint)
         // The one in view needs no pointer to itself.
         let waiting = world.sessions.filter { $0.attention && !isSeen($0.id) }.count
         bar.update(waiting: world.layout.on("menubar") ? waiting : 0)
@@ -351,12 +359,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var inFront: Bool { posed ?? (window.isKeyWindow || (NSApp.isActive && card.isKey)) }
     /// Its terminal is there to be read, in this part or another.
     func inView(_ id: Int) -> Bool {
-        isSeen(id) || (inFront && window.isVisible && !stage.locked && (stage.zoomed ? focused == id : tab?.sessions.contains(id) ?? false))
+        isSeen(id) || (inFront && window.isVisible && !overview.isOpen && !stage.locked && (stage.zoomed ? focused == id : tab?.sessions.contains(id) ?? false))
     }
     /// Whether it comes with a card by itself.
     func calls(_ s: Session) -> Bool { (s.doing.blocked && world.layout.on("cards")) || (s.wonders && world.layout.on("replies")) }
 
-    func isSeen(_ id: Int) -> Bool { (window.isKeyWindow || Controller.test != nil) && focused == id }
+    func isSeen(_ id: Int) -> Bool { !overview.isOpen && (window.isKeyWindow || Controller.test != nil) && focused == id }
 
     /// How a session looks: what just finished under someone's eyes is not news.
     func look(_ s: Session) -> StateView.Look {
@@ -512,6 +520,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// the others they are not about the session behind it.
     func stray() -> Bool { other(close: false) }
     private func other(close: Bool = true) -> Bool {
+        // What these would change cannot be seen.
+        if overview.isOpen, NSApp.keyWindow == nil || NSApp.keyWindow === window {
+            if close { overview.close() } else { NSSound.beep() }
+            return true
+        }
         guard let k = NSApp.keyWindow, k !== window, k.sheetParent !== window else { return false }
         if close { k === palette.window ? palette.close() : k.performClose(nil) } else { NSSound.beep() }
         return true
@@ -566,6 +579,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         here = f
         Service.change(["mark", String(f)])
     }
+    @objc func toggleOverview() {
+        if overview.isOpen { return overview.close() }
+        present(nil)
+        overview.open()
+    }
+    /// From when to when nobody was at gmux, if that was for longer.
+    var gone: (from: Double, to: Double)?
+    private var wentAway: Double?
+    func applicationDidBecomeActive(_: Notification) { came(Date().timeIntervalSince1970) }
+    func came(_ now: Double) {
+        if let w = wentAway, now - w > 600 { gone = (w, now) }
+        wentAway = nil
+    }
+    func went(_ now: Double) { wentAway = wentAway ?? now }
+
     @objc func quickTerminal() { quick.toggle() }
     @objc func callCard() { card.call() }
     /// Those that cannot go on without an answer and are not in view.
@@ -597,7 +625,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func nameIt() { style.open() }
     @objc func nameSpace() { style.open(.space) }
-    @objc func find() { stage.find() }
+    @objc func find() { if !overview.isOpen { stage.find() } }
     @objc func findNext() { stage.search.step(false) }
     @objc func findPrevious() { stage.search.step(true) }
 
@@ -610,7 +638,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// What it asks, on a card; or its terminal, if a card cannot say it.
     func answer(_ id: Int) {
-        if stage.focused == id, window.isKeyWindow, !hidden { return }
+        if stage.focused == id, window.isKeyWindow, !hidden, !overview.isOpen { return }
         // Not over other apps, whoever looks at them.
         if isPrivate(id) { return present(id) }
         guard let s = session(id) else { return }
@@ -770,6 +798,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The window goes, the menu bar item and the sessions stay.
     func windowWillClose(_: Notification) {
         lock()
+        overview.close()
         stage.clear()
         NSApp.setActivationPolicy(.accessory)
         // Nobody looks now. Not at once: some open it again right away.
@@ -833,6 +862,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // What happened while it was out of sight.
     func windowDidDeminiaturize(_: Notification) { update(world) }
     func applicationDidResignActive(_: Notification) {
+        went(Date().timeIntervalSince1970)
         menus.close()
         here = nil
     }
@@ -886,6 +916,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             + ways.enumerated().map { item("Swap \($1.0)", #selector(arrowKey(_:)), $1.1, [.command, .option, .shift], tag: 10 + $0) } + [.separator()]
             + [item("Move Tab Up", #selector(arrowKey(_:)), up, [.command, .control, .shift], tag: 22), item("Move Tab Down", #selector(arrowKey(_:)), down, [.command, .control, .shift], tag: 23)])
         add("Go", [
+            item("Overview", #selector(toggleOverview), "o", [.command, .shift]), .separator(),
             item("Next Waiting Here", #selector(nextHere), "u", [.command, .shift]), item("Next Waiting in Another Space", #selector(nextElsewhere), "u", [.command, .option]), item("Answer the Next One Here", #selector(answerNext), "\r", [.command, .option]), toCard, toQuick, .separator(),
             item("Next Tab", #selector(next as () -> Void), "]", [.command, .shift]), item("Previous Tab", #selector(previous), "[", [.command, .shift]), .separator(),
             item("Part to the Left", #selector(paneLeft), left, [.command, .option]), item("Part to the Right", #selector(paneRight), right, [.command, .option]),

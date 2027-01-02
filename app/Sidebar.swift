@@ -40,12 +40,74 @@ struct SideRow: Equatable {
     }
 }
 
+/// Above the spaces, as it shows all of them.
+final class AllButton: NSView {
+    private let icon = NSImageView(image: NSImage(systemSymbolName: "square.grid.2x2.fill", accessibilityDescription: nil) ?? NSImage()), text = NSTextField(labelWithString: "Overview"), keys = NSTextField(labelWithString: "⇧⌘O")
+    private let press: () -> Void
+    private var inside = false
+    private(set) var on = false
+    private var tint = NSColor.controlAccentColor
+
+    init(_ press: @escaping () -> Void) {
+        self.press = press
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
+        text.font = .systemFont(ofSize: 12, weight: .semibold)
+        keys.font = .systemFont(ofSize: 10)
+        keys.textColor = .secondaryLabelColor
+        for v in [icon, text, keys] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+            v.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 16), text.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 33),
+            keys.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10), text.trailingAnchor.constraint(lessThanOrEqualTo: keys.leadingAnchor, constant: -6),
+        ])
+        text.lineBreakMode = .byTruncatingTail
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        toolTip = "All sessions of all spaces"
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Overview")
+        paint()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ on: Bool, _ tint: NSColor) {
+        (self.on, self.tint) = (on, tint)
+        setAccessibilityValue(on ? "selected" : "")
+        paint()
+    }
+
+    private func paint() {
+        layer?.backgroundColor = (on ? tint.withAlphaComponent(0.42) : .white.withAlphaComponent(inside ? 0.14 : 0.07)).cgColor
+        icon.contentTintColor = on ? .white : tint
+    }
+
+    override func hitTest(_ p: NSPoint) -> NSView? { super.hitTest(p) == nil ? nil : self }
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseEntered(with _: NSEvent) { inside = true; paint() }
+    override func mouseExited(with _: NSEvent) { inside = false; paint() }
+    override func mouseDown(with _: NSEvent) { press() }
+    override func accessibilityPerformPress() -> Bool {
+        press()
+        return true
+    }
+}
+
 final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private unowned let c: Controller
     private var rows: [SideRow] = []
     private var space: Int?
     private let table = List(), scroll = Swipe(), wash = CAGradientLayer()
     private let icon = NSButton(), name = NSTextField(labelWithString: ""), plus = NSButton()
+    private(set) lazy var all = AllButton { [weak c] in c?.toggleOverview() }
     let spaces: SpaceBar
     private let elsewhere = Elsewhere(), notice = Notice()
     private lazy var fresh = Notice(.systemGreen, onClick: { [weak self] in self?.c.about(); self?.offer(nil) }, onClose: { [weak self] in self?.offer(nil) })
@@ -95,7 +157,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
             b.target = self
             b.contentTintColor = .secondaryLabelColor
         }
-        for v in [icon, name, plus, scroll, fresh, notice, elsewhere, spaces] as [NSView] {
+        for v in [all, icon, name, plus, scroll, fresh, notice, elsewhere, spaces] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -104,7 +166,8 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
         name.addGestureRecognizer(twice)
         let top = safeAreaLayoutGuide.topAnchor
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14), icon.topAnchor.constraint(equalTo: top, constant: 6),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14), icon.topAnchor.constraint(equalTo: all.bottomAnchor, constant: 10),
+            all.topAnchor.constraint(equalTo: top, constant: 4), all.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), all.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8), all.heightAnchor.constraint(equalToConstant: 30),
             icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20),
             name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7), name.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
             name.trailingAnchor.constraint(lessThanOrEqualTo: plus.leadingAnchor, constant: -6),
@@ -133,6 +196,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func update(by step: Int = 0) {
+        all.set(c.overview.isOpen, c.tint)
         guard let s = c.current else { return }
         let new = SideRow.all(s, open: c.tab?.id)
         if name.stringValue != s.name { name.stringValue = s.name }
@@ -179,7 +243,7 @@ final class Sidebar: NSView, NSTableViewDataSource, NSTableViewDelegate {
     func reveal() { if let i = rows.firstIndex(where: { $0.item.id == c.tab?.id }) { table.scrollRowToVisible(i) } }
 
     private func style(_ v: SideRowView, _ r: SideRow) {
-        let active = r.kind != .group && r.item.id == c.tab?.id
+        let active = r.kind != .group && r.item.id == c.tab?.id && !c.overview.isOpen
         let own = Tint.color(r.item.color)
         v.set(part: r.part, inset: r.group == nil ? 8 : 20,
               fill: r.kind == .group ? nil : active ? (own ?? c.tint).withAlphaComponent(0.42) : own?.withAlphaComponent(0.16) ?? (r.part == .whole ? nil : .white.withAlphaComponent(0.06)),

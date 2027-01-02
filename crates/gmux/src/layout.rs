@@ -139,9 +139,11 @@ pub enum Edit {
 }
 
 /// Every feature that can be switched; all of them matter to the app as well.
-pub const OPTIONS: [(&str, &str); 23] = [
+pub const OPTIONS: [(&str, &str); 25] = [
     ("resume", "reopen sessions after a restart"),
     ("carry_on", "continue interrupted work by itself"),
+    ("after_limit", "Codex, and Claude after sleep, go on when their usage limit has reset"),
+    ("unlock", "which session asks 1Password"),
     ("fresh", "update Claude in the background"),
     ("agents_answer", "agents may answer approvals, questions and passwords"),
     ("agents_end", "agents may end all sessions, stop or restart gmux"),
@@ -335,6 +337,12 @@ impl Layout {
         Err(format!("no tab or group {id}"))
     }
 
+    /// One that is nowhere does not count as public.
+    pub fn is_private(&self, session: u32) -> bool {
+        let mut tabs = self.spaces.iter().flat_map(|s| &s.items).flat_map(|i| if i.group { i.tabs.iter().collect() } else { vec![i] });
+        tabs.find(|t| t.sessions().contains(&session)).is_none_or(|t| t.private)
+    }
+
     fn tab_of(&mut self, session: u32) -> Result<&mut Item, String> {
         self.items()
             .flat_map(|i| if i.group { i.tabs.iter_mut().collect::<Vec<_>>() } else { vec![i] })
@@ -411,7 +419,7 @@ impl Layout {
 
     pub fn on(&self, option: &str) -> bool {
         // These cost money or decide something for the person, so only when asked to.
-        self.options.get(option).copied().unwrap_or(!["carry_on", "agents_answer", "agents_end"].contains(&option))
+        self.options.get(option).copied().unwrap_or(!["carry_on", "after_limit", "agents_answer", "agents_end"].contains(&option))
     }
 
     /// Whether a session's state may call for someone, by the strictest of

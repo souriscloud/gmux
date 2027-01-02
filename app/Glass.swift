@@ -56,6 +56,7 @@ final class KeyCaps: NSView {
         shown = t
         parts = words ? t.split(separator: " ").flatMap { w -> [(String, Bool)] in
             if w == "·" { return [("  ·  ", false)] }
+            if w == "␣" { return [("Space", true)] }
             if ["esc", "?", "T", "N"].contains(w) { return [(String(w), true)] }
             if w.hasSuffix("Space"), w.count > 5 { return w.dropLast(5).map { (String($0), true) } + [("Space", true)] }
             return w.contains(where: KeyCaps.signs.contains) ? w.map { (String($0), true) } : [(String(w), false)]

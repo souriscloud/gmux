@@ -70,7 +70,8 @@ extension Session {
     /// Without anything that says what it is about.
     var veiled: Session {
         var s = self
-        (s.title, s.branch, s.changes, s.hidden) = ("", nil, nil, true)
+        (s.title, s.branch, s.changes, s.hidden, s.purpose) = ("", nil, nil, true, nil)
+        if !(unlock ?? "").isEmpty { s.unlock = Session.secretly }
         // That much is about gmux, not about the work.
         if message != Session.interrupted { s.message = "" }
         return s

@@ -33,6 +33,12 @@ right there.
 
 ![The answer card: Claude asks whether it may run a command](docs/screenshots/2-card.png)
 
+**Everything at a glance.** ⇧⌘O shows all sessions of all spaces: who needs you, who works,
+who has finished, who waits for a usage limit, and what each said last.
+
+**Know who asks.** When an agent wants a secret from 1Password, a note beside its window says
+which session it is and what for.
+
 **Everything by keyboard.** ⌘K finds or does anything: `claude ~/shop`, `split codex`,
 `space lab`. Splits, spaces with their own colour and profile, groups, find in all
 sessions.

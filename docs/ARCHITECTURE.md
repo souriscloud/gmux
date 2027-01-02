@@ -253,6 +253,30 @@ Whether gmux is in front only decides where it comes and whether there is a soun
 notification. `tests/cards.py` therefore lets everything come through the service's
 list: offering a card by hand in a test once hid that none ever came.
 
+## Usage limits
+
+Claude notes a stop at a limit as an error line in its transcript, Codex only says it on its
+screen; when it resets is known from `meter.rs`. `Session.cut` holds that until it works
+again. It is not its own state, as to everything else the session has simply stopped.
+Claude (2.1.234 and later) waits and goes on by itself, which ends with its process, so
+`replaceable` refuses. Where it does not, `go_on` types, if the option is on: by the clock,
+after a grace, through `send` and with the same look at the field as a reply.
+
+## Who asks 1Password (`unlock.rs`, `Unlock.swift`)
+
+`op` has nothing to tell it by, but it waits as a child of its session as long as the window
+is there. So while an agent works, and only then, the service looks four times a second for
+new processes of that name and walks up to the session. An `ssh` may ask as well or not; it
+counts only if nobody else does. Of the arguments only verbs and `op://` get out. The app
+looks for 1Password's window (above layer 0) only while somebody asks, and shows nothing
+without it. Its prompts often last just two or three seconds.
+
+## Overview (`Overview.swift`)
+
+It lies over the stage, which keeps its terminals but gets no keyboard (`Stage.away`), and
+nothing behind it counts as seen. What was said last comes from the service in one request
+(`Overview`), without private tabs; the rest is what the list knows anyway.
+
 Never run a modal alert from a block of the main queue: the list, the menu bar and
 notifications stand still until it is answered. Use `tell`.
 

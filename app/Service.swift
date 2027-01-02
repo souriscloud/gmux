@@ -31,6 +31,11 @@ struct Session: Decodable, Equatable {
     var asks: Bool?
     /// The person wants to come back to it.
     var marked: Bool?
+    /// When the usage limit resets that it stopped at; 1 if nobody knows, 0 if it did not.
+    let limited: Int?
+    /// What in it asks 1Password right now, and what that is for.
+    var unlock: String?
+    var purpose: String?
     /// It asks for a password.
     let secret: Bool?
     let agent: String?

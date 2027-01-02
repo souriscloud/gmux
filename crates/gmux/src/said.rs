@@ -37,6 +37,80 @@ pub fn read(file: &Path, agent: &str) -> Option<Said> {
     None
 }
 
+fn tail(file: &Path) -> Option<String> {
+    let mut f = File::open(file).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(256 << 10))).ok()?;
+    let mut b = Vec::new();
+    f.take(256 << 10).read_to_end(&mut b).ok()?;
+    Some(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// What Claude wrote into its file lately, the latest first, without its helpers.
+fn lately(tail: &str) -> impl Iterator<Item = Value> + '_ {
+    tail.lines().rev().filter(|l| l.contains("\"assistant\"") || l.contains("\"user\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| (v["type"] == "assistant" || v["type"] == "user") && v["isSidechain"] != true && v["isMeta"] != true)
+}
+
+/// Whether Claude was stopped by a usage limit, and nothing came after that.
+pub fn limited(file: &Path) -> bool {
+    tail(file).is_some_and(|t| lately(&t).next().is_some_and(|v| v["isApiErrorMessage"] == true && v["error"] == "rate_limit"))
+}
+
+/// The same of Codex, which says so only on its screen: above its field. An
+/// agent can also write about limits; so it has to be marked as an error, or
+/// the limit be known to be used up.
+pub fn limited_codex(screen: &str, full: bool) -> bool {
+    let all: Vec<&str> = screen.trim_end().lines().filter(|l| !l.trim().is_empty()).collect();
+    let end = all.iter().rposition(|l| l.trim_start().starts_with('›')).unwrap_or(all.len());
+    // It may be wrapped.
+    let near = &all[end.saturating_sub(5)..end];
+    let Some(from) = near.iter().rposition(|l| l.trim_start().starts_with('■')).or(full.then_some(0)) else { return false };
+    near[from..].join(" ").split_whitespace().collect::<Vec<_>>().join(" ").contains("hit your usage limit")
+}
+
+/// The latest words of an agent at work, between what it does.
+pub fn latest(file: &Path, agent: &str) -> Option<String> {
+    let t = tail(file)?;
+    let text = if agent == "codex" {
+        t.lines().rev().filter(|l| l.contains("\"agent_message\"")).find_map(|l| serde_json::from_str::<Value>(l).ok()?["payload"]["message"].as_str().map(str::to_string))?
+    } else {
+        lately(&t).take_while(|v| v["type"] == "assistant" || v["message"]["content"].is_array()).filter(|v| v["type"] == "assistant" && v["isApiErrorMessage"] != true).find_map(|v| {
+            v["message"]["content"].as_array()?.iter().rev().find_map(|c| c["text"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string))
+        })?
+    };
+    (!crate::ask::hidden(&text)).then_some(text)
+}
+
+/// What Claude said its command is for, the one that runs now.
+pub fn purpose(file: &Path) -> Option<String> {
+    let t = tail(file)?;
+    let v = lately(&t).find(|v| v["type"] == "assistant")?;
+    let d = v["message"]["content"].as_array()?.iter().rev().find(|c| c["type"] == "tool_use")?["input"]["description"].as_str()?.trim();
+    (!d.is_empty() && !crate::ask::hidden(d)).then(|| d.chars().take(160).collect())
+}
+
+/// A few lines of it: the question at its end, or else how it begins.
+pub fn gist(text: &str, asks: bool) -> String {
+    let (mut code, mut all) = (false, vec![String::new()]);
+    for l in text.lines().map(str::trim) {
+        let fence = l.starts_with("```");
+        code ^= fence;
+        if l.is_empty() {
+            all.push(String::new());
+        } else if !fence && !code && !l.starts_with(['|', '#']) {
+            let (p, l) = (all.last_mut().unwrap(), plain(l).replace("**", "").replace('`', ""));
+            if !p.is_empty() {
+                p.push(' ');
+            }
+            p.push_str(&l);
+        }
+    }
+    all.retain(|p| !p.is_empty());
+    let p = if asks { all.last().cloned() } else { all.first().map(|p| if p.chars().count() < 60 { all.iter().take(2).cloned().collect::<Vec<_>>().join(" ") } else { p.clone() }) }.unwrap_or_default();
+    if p.chars().count() > 320 { p.chars().take(319).chain(['…']).collect() } else { p }
+}
+
 /// None if this part of the file does not tell.
 fn last(tail: &str, agent: &str) -> Option<Option<Said>> {
     let (mut of, mut all) = (String::new(), Vec::<String>::new());
@@ -127,7 +201,9 @@ pub fn shown(text: &str, screen: &str) -> bool {
 fn plain(l: &str) -> String {
     let (mut out, mut rest) = (String::new(), l);
     while let Some((a, b)) = rest.split_once("](") {
-        out.push_str(a);
+        let at = a.rfind('[').unwrap_or(a.len());
+        out.push_str(&a[..at]);
+        out.push_str(a[at..].trim_start_matches('['));
         rest = b.split_once(')').map_or("", |b| b.1);
     }
     out + rest
@@ -136,6 +212,44 @@ fn plain(l: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopped_by_a_limit() {
+        let dir = std::env::temp_dir().join(format!("gmux-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.jsonl");
+        let put = |l: &[&str]| std::fs::write(&f, l.join("\n")).unwrap();
+        let (hit, said) = (r#"{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"content":[{"type":"text","text":"You've hit your session limit"}]}}"#, r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Half of it is there."}]}}"#);
+        let run = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"./deploy.sh","description":"Deploy the release build"}}]}}"#;
+        put(&[said, hit, r#"{"type":"user","isMeta":true,"message":{"content":"x"}}"#, r#"{"type":"system","subtype":"x"}"#]);
+        assert!(limited(&f));
+        put(&[hit, r#"{"type":"user","message":{"content":"go on"}}"#]);
+        assert!(!limited(&f));
+        put(&[&hit.replace("rate_limit", "authentication_failed")]);
+        assert!(!limited(&f));
+        put(&[said, run]);
+        assert_eq!((latest(&f, "claude").as_deref(), purpose(&f).as_deref(), limited(&f)), (Some("Half of it is there."), Some("Deploy the release build"), false));
+        put(&[run, r#"{"type":"user","message":{"content":"And now the tests"}}"#]);
+        assert_eq!(latest(&f, "claude"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!limited(&f));
+        let s = "• Working on it\n\n■ You've hit your usage\n  limit. Try again at 3:45 PM.\n\n› \n\n  gpt-5 · 80% left";
+        assert!(limited_codex(s, false) && !limited_codex(&s.replace("› ", "a\nb\nc\nd\ne\nf\n› "), true) && !limited_codex("› what does it say once you've hit your usage limit", true));
+    }
+
+    #[test]
+    fn writes_about_limits() {
+        let s = "• It now says “You have hit your usage limit” there. Shall I push it?\n\n› \n";
+        assert!(!limited_codex(s, false) && limited_codex(s, true));
+    }
+
+    #[test]
+    fn says_it_in_short() {
+        assert_eq!(gist("Done.\n\n## Changes\n\nThe **cart** is kept in `store.ts` now.\n\n```\ncode\n```\n\nShall I [push](https://x.y) it?", false), "Done. The cart is kept in store.ts now.");
+        assert_eq!(gist("Done.\n\nMore.\n\nShall I [push](https://x.y) it?", true), "Shall I push it?");
+        assert_eq!((gist("```\nx\n```", false), gist(&"ä".repeat(900), false).chars().count()), (String::new(), 320));
+    }
+
 
     fn line(kind: &str, id: &str, content: Value, more: Value) -> String {
         let mut v = serde_json::json!({ "type": kind, "message": { "id": id, "content": content } });

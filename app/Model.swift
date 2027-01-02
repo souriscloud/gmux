@@ -17,7 +17,7 @@ struct Layout: Decodable, Equatable {
     init(spaces: [Space] = []) { self.spaces = spaces }
     /// Without the one for quick terminals, which comes last.
     var shown: [Space] { spaces.filter { !$0.isQuick } }
-    func on(_ option: String) -> Bool { options[option] ?? !["carry_on", "agents_answer", "agents_end"].contains(option) }
+    func on(_ option: String) -> Bool { options[option] ?? !["carry_on", "after_limit", "agents_answer", "agents_end"].contains(option) }
     /// Whether its tab, group or space is muted: "", "done" or "all".
     func mute(_ session: Int) -> String {
         guard let t = tab(with: session) else { return "" }
@@ -150,8 +150,19 @@ extension Session {
     var wonders: Bool { doing == .done && asks ?? false && !(marked ?? false) }
     /// Its last words can be read and answered on a card.
     var talks: Bool { [.done, .idle].contains(doing) && [.claude, .codex].contains(kind) }
+    var isLimited: Bool { (limited ?? 0) > 0 && !doing.blocked && doing != .working }
+    /// It has stopped, but it is not finished.
+    var color: NSColor { isLimited ? .systemOrange : doing.color }
+    private var limit: String {
+        guard let t = limited, t > 1 else { return "stopped at its usage limit" }
+        let d = Date(timeIntervalSince1970: Double(t))
+        if d < Date() { return "its usage limit has reset" }
+        return "usage limit until " + (Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened) : d.formatted(.dateTime.weekday().hour().minute()))
+    }
+    /// Instead of what it asks for, in a private tab.
+    static let secretly = "private"
     /// Like `doing.words`, but it knows more.
-    var words: String { marked ?? false && doing == .done ? "to come back to" : wonders ? "asks you something" : doing.words }
+    var words: String { isLimited ? limit : marked ?? false && doing == .done ? "to come back to" : wonders ? "asks you something" : doing.words }
     /// For how long, if that is worth a word: `12 min`.
     var ago: String {
         guard doing.needs || doing == .working, let since, since > 0 else { return "" }
@@ -163,6 +174,7 @@ extension Session {
         let m = message ?? ""
         let now = words.prefix(1).uppercased() + words.dropFirst() + (ago.isEmpty ? "" : " · " + ago)
         if hidden ?? false { return doing.needs ? now + " · Private" : "Private" }
+        if isLimited { return now }
         if doing.needs { return now + (m.isEmpty ? "" : " · " + m) }
         return label + " · " + (doing == .working && !m.isEmpty ? m : title.isEmpty || title == name ? folder : title)
     }

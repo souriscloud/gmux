@@ -153,6 +153,7 @@ extension Controller {
             window.setFrame(NSRect(x: n[0], y: top - n[1] - n[3], width: n[2], height: n[3]), display: true)
         case "sidebar":
             if let i = (window.contentViewController as? NSSplitViewController)?.splitViewItems.first { i.animator().isCollapsed = !(try turn(!i.isCollapsed)) }
+        case "overview": if try turn(overview.isOpen) != overview.isOpen { toggleOverview() }
         case "zoom": stage.zoomed = try turn(stage.zoomed)
         case "fullscreen": if try turn(window.styleMask.contains(.fullScreen)) != window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
         case "commands": return try walk(rest, do: false)
@@ -166,7 +167,7 @@ extension Controller {
             guard let b = parts(d).compactMap({ $0 as? NSButton }).first(where: { Controller.plain($0.title) == Controller.plain(name) }) else { throw Refused("it has no button \(name)") }
             if d.identifier == Controller.ending, inside, !world.layout.on("agents_end"), Controller.plain(name) != "cancel" { throw Refused(Controller.notFromHere) }
             b.performClick(nil)
-        case let x: throw Refused("no command \(x); there are state, select, show, hide, space, frame, sidebar, zoom, fullscreen, commands, run and dialog")
+        case let x: throw Refused("no command \(x); there are state, select, show, hide, space, frame, sidebar, overview, zoom, fullscreen, commands, run and dialog")
         }
         return ["done": true]
     }
@@ -189,6 +190,7 @@ extension Controller {
         ]
         if let s = current { r["space"] = ["id": s.id, "name": s.name] as [String: Any] }
         if let t = tab { r["tab"] = t.id }
+        if overview.isOpen { r["overview"] = overview.order.map { ["session": $0, "part": overview.part($0), "words": overview.said($0)] as [String: Any] } }
         if stage.locked { r["locked"] = true }
         if let s = focused { r["session"] = s }
         if let s = peek.session, peek.isVisible { r["small_window"] = s }

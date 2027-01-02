@@ -27,6 +27,7 @@ folder and a profile: variables such as `CLAUDE_CONFIG_DIR` for its sessions.
 | ⌃⌥T | in any app: the quick terminal, there and gone |
 | ⌘F, ⌘G, ⇧⌘G | find in this terminal; `find text` in ⌘K looks in all |
 | ⌘R, ⇧⌘R | name and colour: session, split, group, space (Tab goes from one to the next, ↑↓ colour) |
+| ⇧⌘O | Overview: all sessions at once |
 | ⌘, | features on and off |
 | ⌘+, ⌘-, ⌘0 | size of the text, for this session |
 | ⇧⌘, | read your Ghostty settings again |
@@ -73,6 +74,34 @@ unsent stands in its field or a menu is open, nothing is typed and the card says
 Questions with several answers to tick, and other agents, are answered in their
 terminal. *Answer cards* and *Reply cards* in the settings switch both kinds off.
 
+## Overview
+
+⇧⌘O, or the button at the top of the sidebar, shows every session of every space in place of the terminals: who needs you, who works,
+who has finished, who waits for a usage limit, and the quiet ones, each with its state, how
+long already, and what it said last. Arrows choose, ⏎ goes there, Space answers on a card,
+esc goes back. If you were away from gmux for more than ten minutes, the line at the top
+says what happened meanwhile. A private tab shows only its name. `gmux overview` prints the
+same for a script, without private tabs.
+
+## Usage limits
+
+A Claude or Codex session that stopped at its usage limit says until when. Claude goes on by
+itself then, and gmux leaves it alone meanwhile: no silent update ends its waiting.
+*Go on after a usage limit* in the settings, off at first, does the same for Codex, and for
+Claude if the Mac slept over the reset: two minutes after it the session is told to check
+what is done and to go on. Only if its field is empty and no menu is open, once for each
+stop, and at most three times a day in a row.
+
+## Who asks 1Password
+
+1Password's window names gmux, not the session. While an agent works, gmux looks which of them
+started `op`, a signature or an `ssh`, and as long as 1Password's window is there a note
+beside it names the session, what Claude says it is doing, and what is to be read, such as
+`deploy.sh → op read op://…`. Other arguments are never shown, as they can be secret. An `ssh` started
+in the last two minutes is only a guess: most of them never ask. The note
+takes no clicks; the decision stays in 1Password's window. *Who asks 1Password* in the
+settings switches it off.
+
 ## What gmux costs
 
 `gmux stats`, or *What gmux Costs* in ⌘K: memory and processor time of the window, the
@@ -85,7 +114,7 @@ megabytes. *Record of what gmux costs* in the settings switches it off.
 ## For agents and scripts
 
 `gmux` is there in every session, and `gmux help agent` explains it to an agent:
-what is in each session and on its screen (`ls`, `screen`, `text`, `events`), work in
+what is in each session and on its screen (`ls`, `overview`, `screen`, `text`, `events`), work in
 them (`new`, `send`, `reply`, `key`, `wait`, `mark`, `fork`, `reopen`, `kill`), spaces, groups and splits
 (`edit`), features (`option`), and the window with all of ⌘K (`app`). So "start
 three Claudes for these issues, side by side, and tell me when they are done" is

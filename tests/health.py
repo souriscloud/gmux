@@ -36,13 +36,16 @@ def record():
         assert day["parts"]["service"]["cpu_percent"] > 0 and 0 < day["awake_s"] < 60, day
         # The same as the system says.
         pid = json.loads(gmux("status"))["pid"]
-        real = re.search(r"phys_footprint: ([\d.]+) (KB|MB)", subprocess.run(["footprint", str(pid)], capture_output=True, text=True).stdout)
-        real = float(real[1]) * (1.048576 if real[2] == "MB" else .001024); assert abs(stats()["mb"]["service"] - real) < 3, (real, stats()["mb"])
+        def real():
+            f = re.search(r"phys_footprint: ([\d.]+) (KB|MB)", subprocess.run(["footprint", str(pid)], capture_output=True, text=True).stdout)
+            return float(f[1]) * (1.048576 if f[2] == "MB" else .001024)
+        # It gives back what the output took between the two looks.
+        wait(lambda: abs(stats()["mb"]["service"] - real()) < 3, "not what the system says")
         # Takeover, and a service that dies.
         gmux("restart"); wait(lambda: any("gave 1 sessions" in l for l in lines("log")), lines("log"))
         new = json.loads(gmux("status"))["pid"]; assert new != pid
         os.kill(new, signal.SIGKILL); wait(lambda: any("trouble" in l for l in lines("log")), lines("log"))
-        assert sum("started, 1 sessions" in l for l in lines("log")) == 2, lines("log")
+        wait(lambda: sum("started, 1 sessions" in l for l in lines("log")) == 2, "it does not say that it started")
         out = gmux("stats"); assert "WHAT HAPPENED LAST" in out and "service" in out, out
         # Nothing of the person's, and for nobody else.
         for f in "stats", "log":
