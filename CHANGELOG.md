@@ -3,6 +3,10 @@
 Shown in the app and on the release. Each version needs its section before
 `scripts/release.sh` runs. Written for whoever uses gmux, not for its makers.
 
+## 0.10.9
+
+- **Stopped is stopped.** Who quit gmux completely, or stopped its service, within half a second of an update of the service, got the service back with all sessions. Now it stays away until you open gmux again.
+
 ## 0.10.8
 
 - **Overview.** ⇧⌘O, or its button at the top of the sidebar, shows every session of every space at once: who needs you, who works, who has finished, who waits for a usage limit, and the last words of each. Arrows and ⏎ go there, Space answers on a card, esc goes back. After a while away it also says what happened meanwhile. Private tabs show only their name.

@@ -83,6 +83,9 @@ Both exist in memory only.
   to the keeper; the service leaves without a word to the programs. The next one has
   full-screen programs draw themselves again (`redraw`), as after a change of size. Nothing is lost,
   and if something is in the way nothing happens and it says what.
+- **It is told to stop:** the moment is written down (`*.stopped`). A takeover starts two
+  services, and the one left over waits half a second for the lock; a service that was
+  started before that moment does not come up.
 - **`gmux attach` reconnects** by itself in both cases. If the session has another
   program than before, what was typed meanwhile is thrown away.
 - **The keeper dies:** the service has the terminals too, starts another keeper and

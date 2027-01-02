@@ -13,11 +13,6 @@
 - Git worktrees for sessions, unless they clean up after themselves.
 - Compacting a context: the agents do it themselves.
 
-## Known
-
-- `gmux stop` within seconds of a takeover, on a Mac that is very slow just then, can leave
-  the spare service of that takeover running, which then opens the sessions again.
-
 ## Never tried
 
 - A Mac that never saw gmux, its tools or a developer's settings.

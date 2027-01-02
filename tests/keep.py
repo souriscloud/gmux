@@ -334,7 +334,18 @@ def history():
     print(f"ok  keeps as many lines as set; {b / 1e6:.0f} MB with {n} of them, packed")
 
 
-ALL = [crash, again_and_again, update, resized, there_and_back, just_quiet, without_keeper, hangs, both, stop, shutdown, deaf, folder, empty, history]
+def stays_away():
+    """Stopped right after a takeover, and opened again right after that."""
+    for d in (0, 0.1, 0.3):
+        new("a", "-c", TICK); gmux("restart"); time.sleep(d); gmux("stop"); time.sleep(1.2)
+        assert not pid() and not keeper(), f"it came back, stopped {d} s after the takeover"
+    new("b", "-c", TICK); gmux("restart"); gmux("stop"); new("c", "-c", TICK)
+    assert "c" in ls(), ls()
+    time.sleep(1); assert "c" in ls(), ls()
+    print("ok  stopped right after an update it stays away, and opens when asked")
+
+
+ALL = [stays_away, crash, again_and_again, update, resized, there_and_back, just_quiet, without_keeper, hangs, both, stop, shutdown, deaf, folder, empty, history]
 
 if __name__ == "__main__":
     names = sys.argv[1:]

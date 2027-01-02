@@ -2625,6 +2625,29 @@ pub fn same_user(conn: &UnixStream) -> bool {
 }
 
 /// The socket, and the lock that says it is ours.
+/// Said before it ends. A takeover starts two services, and the one that was not
+/// needed waits a moment: it must not come up because of that end.
+pub fn told_to_stop() {
+    let _ = fs::write(socket_path().with_extension("stopped"), micros().to_string());
+}
+
+/// Only for a while, and never by a time to come, as clocks are set.
+fn is_over(begun: u64, told: u64, now: u64) -> bool {
+    begun > 0 && begun < told && told <= now && now - told < 60_000_000
+}
+
+fn micros() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
+}
+
+/// When this process was started, by the same clock.
+fn begun() -> u64 {
+    let mut i: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&i) as i32;
+    let ok = unsafe { libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTBSDINFO, 0, &mut i as *mut _ as _, size) } == size;
+    if ok { i.pbi_start_tvsec * 1_000_000 + i.pbi_start_tvusec } else { 0 }
+}
+
 fn open() -> io::Result<(File, u64)> {
     let path = socket_path();
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path.parent().unwrap_or("/".as_ref()))?;
@@ -2634,6 +2657,10 @@ fn open() -> io::Result<(File, u64)> {
     let mine = (0..50).any(|n| n > 0 && { std::thread::sleep(Duration::from_millis(10)); false } || unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0);
     if !mine {
         return Err(io::Error::new(io::ErrorKind::AddrInUse, "gmux is already running"));
+    }
+    let told = fs::read_to_string(path.with_extension("stopped")).ok().and_then(|t| t.trim().parse().ok());
+    if told.is_some_and(|t| is_over(begun(), t, micros())) {
+        return Err(io::Error::other("gmux was stopped meanwhile"));
     }
     let _ = fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
@@ -2739,6 +2766,7 @@ pub fn run() -> io::Result<()> {
             break;
         }
     }
+    told_to_stop();
     health::log("service ends");
     // What runs now is what comes back, so nothing is taken off the list any more.
     save_sessions();
@@ -2760,7 +2788,17 @@ pub fn run() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{split_title, Links};
+    use super::{begun, is_over, micros, split_title, Links};
+
+    #[test]
+    fn started_before_the_stop() {
+        let s = 1_000_000;
+        assert!(is_over(10 * s, 11 * s, 12 * s));
+        assert!(!is_over(11 * s, 10 * s, 12 * s) && !is_over(0, 11 * s, 12 * s));
+        // The clock was set back, or it is long ago.
+        assert!(!is_over(10 * s, 99 * s, 12 * s) && !is_over(10 * s, 11 * s, 90 * s));
+        assert!(begun() > 0 && begun() < micros() && micros() - begun() < 600 * s);
+    }
 
     #[test]
     fn links_on_huge_screens() {

@@ -160,6 +160,7 @@ pub fn restart(gentle: bool) -> io::Result<()> {
 /// Ends the service and what runs in it. Its sessions are opened again when
 /// it next starts.
 pub fn stop() -> io::Result<()> {
+    crate::service::told_to_stop();
     let Some(pid) = service_pid() else {
         keep::end();
         return Ok(());
